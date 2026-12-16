@@ -119,4 +119,5 @@ add TTL policies on `expires_at` for `rate_limits`, `otps` and
 
 - Staff tokens cannot be revoked before they expire (30 minutes). Disabling an account stops new sign-ins.
 - Staff sign-in has no second factor yet.
+- Refreshing a widget token does not revoke the old one. It stays valid until it expires (at most 10 minutes).
 - Rate-limit counters cost one Firestore write and one read per request.

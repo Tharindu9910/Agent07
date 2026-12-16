@@ -43,5 +43,8 @@ async function post(path, body, token) {
 // The server picks the session ID, so a page cannot ask for someone else's.
 export const issueWidgetToken = () => post('issue-token', {});
 
+export const refreshWidgetToken = (token) =>
+  post('refresh-token', {}, token);
+
 export const sendMessage = (message, token) =>
   post('send-message', { message }, token);

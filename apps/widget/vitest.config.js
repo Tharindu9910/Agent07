@@ -8,8 +8,5 @@ export default defineConfig({
     environmentMatchGlobs: [['src/**/*.dom.test.{js,jsx}', 'jsdom']],
     include: ['src/**/*.test.{js,jsx}'],
     restoreMocks: true,
-    // Temporary: the first real suites land with the CSS splitter and the
-    // markdown tokenizer. Remove this so a broken glob fails loudly.
-    passWithNoTests: true,
   },
 });

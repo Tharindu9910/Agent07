@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { issueWidgetToken, sendMessage } from './utils/apis';
+import { issueWidgetToken, refreshWidgetToken, sendMessage } from './utils/apis';
+import { createSession } from './utils/session';
+import { createChatSocket } from './utils/socket';
 import { LAUNCHER_IMAGE } from './launcher-asset.js';
 
 import {
@@ -24,6 +26,8 @@ const COMPACT = '(max-width: 639px)';
 // before the user has read the greeting.
 const FINE_POINTER = '(pointer: fine)';
 
+const NEW_SESSION = 'Your session ended, so a new one has started.';
+
 const WELCOME = `Hello! 👋
 
 I'm your virtual assistant. Ask me about your account, your card, or anything else you need help with.
@@ -43,6 +47,7 @@ const STATUS = {
   connecting: { label: 'Connecting', dot: 'bg-amber-400' },
   online: { label: 'Online', dot: 'bg-[var(--sw-online)]' },
   offline: { label: 'Reconnecting', dot: 'bg-amber-400' },
+  unavailable: { label: 'Offline', dot: 'bg-amber-400' },
 };
 
 const clock = (at) =>
@@ -104,7 +109,6 @@ function useVisualViewport(active) {
 
 export default function App() {
   const [open, setOpen] = useState(false);
-  const [token, setToken] = useState(null);
   const [status, setStatus] = useState('connecting');
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
@@ -115,6 +119,7 @@ export default function App() {
   const transcriptRef = useRef(null);
   const inputRef = useRef(null);
   const launcherRef = useRef(null);
+  const chatRef = useRef(null);
   // First paint jumps; everything after it glides, so the user can see that
   // the view moved rather than wondering what changed.
   const settled = useRef(false);
@@ -198,52 +203,48 @@ export default function App() {
     };
   }, [open, compact]);
 
+  // One session and one socket for the life of the widget. A token refresh does
+  // not reconnect: the server only checks the token when the socket signs in.
   useEffect(() => {
-    if (!token) return undefined;
+    const addMessage = (text, sender) =>
+      setMessageList((prev) => [
+        ...prev,
+        { text, sender, msgId: prev.length + 1, at: Date.now() },
+      ]);
 
-    let ws;
-    let reconnectTimeout;
-    let closed = false;
-
-    const connect = () => {
-      setStatus((s) => (s === 'online' ? 'offline' : s));
-      ws = new WebSocket(`${WS_BASE}/ws`);
-
-      // The token goes in the first message, not the URL, so it stays out of server logs.
-      ws.onopen = () => {
-        ws.send(JSON.stringify({ type: 'auth', token }));
-        setStatus('online');
-      };
-      ws.onmessage = (event) => {
+    let socket = null;
+    const session = createSession({
+      issue: issueWidgetToken,
+      refresh: refreshWidgetToken,
+      // Replies are addressed to the session ID, so the socket has to move too.
+      onNewSession: () => {
+        addMessage(NEW_SESSION, 'system');
+        socket.connect();
+      },
+    });
+    socket = createChatSocket({
+      url: `${WS_BASE}/ws`,
+      getToken: session.getToken,
+      renew: session.renew,
+      onStatus: setStatus,
+      onMessage: (text) => {
         setLoading(false);
-        setMessageList((prev) => [
-          ...prev,
-          { text: event.data, sender: 'bot', msgId: prev.length + 1, at: Date.now() },
-        ]);
-      };
-      ws.onclose = (event) => {
-        if (closed) return;
-        setStatus('offline');
-        // 1008: the server refused the token or the session ended. Retrying with it cannot succeed.
-        if (event.code === 1008) return;
-        reconnectTimeout = setTimeout(connect, 2000);
-      };
-      ws.onerror = () => ws.close();
-    };
+        addMessage(text, 'bot');
+      },
+    });
+    chatRef.current = { session, socket };
+    socket.connect();
 
-    connect();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') session.getToken().catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
-      closed = true;
-      clearTimeout(reconnectTimeout);
-      ws.close();
+      document.removeEventListener('visibilitychange', onVisible);
+      socket.stop();
+      session.stop();
     };
-  }, [token]);
-
-  useEffect(() => {
-    issueWidgetToken()
-      .then((res) => setToken(res.data.access_token))
-      .catch((err) => console.warn('[support-widget] token request failed:', err.message));
   }, []);
 
   const send = useCallback(
@@ -261,7 +262,11 @@ export default function App() {
       ]);
 
       try {
-        await sendMessage(text, token);
+        const { session, socket } = chatRef.current;
+        await session.withToken(async (token) => {
+          await socket.whenOpen();
+          return sendMessage(text, token);
+        });
       } catch (err) {
         setLoading(false);
         setMessageList((prev) => [
@@ -270,7 +275,7 @@ export default function App() {
         ]);
       }
     },
-    [token]
+    []
   );
 
   const handleKeyDown = (event) => {
