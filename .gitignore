@@ -1,0 +1,13 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+.DS_Store
+.firebase/
+.vscode/
+.idea/
+*.log
+apps/widget/test/screenshots/

@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+/* Shadow DOM blocks selectors, not inheritance. Every inherited property still
+   crosses the boundary from the host page, so a site with
+   `text-transform: uppercase` on body renders the whole widget in caps.
+   Preflight only neutralises font-family, so the rest is reset here.
+   Unlayered, so it wins against Tailwind's layered rules on the host itself. */
+:host {
+  color: #1f2937;
+  font-size: 16px;
+  font-weight: 400;
+  font-style: normal;
+  font-variant: normal;
+  font-stretch: normal;
+  font-feature-settings: normal;
+  font-variation-settings: normal;
+  line-height: 1.5;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-transform: none;
+  text-indent: 0;
+  text-align: start;
+  text-shadow: none;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  tab-size: 4;
+  direction: ltr;
+  visibility: visible;
+  cursor: auto;
+  list-style: none;
+  quotes: none;
+
+  /* Host pages routinely occupy the top of the z-index space (cookie banners,
+     sticky headers, competing widgets). Overridable per embed. */
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: var(--sw-z-index, 2147483000);
+}
+
+/* Design tokens.
+   `:host` matches only inside a shadow tree, and `:root` only outside one. The
+   shipped widget is a shadow tree; `npm run dev` renders the same component
+   into plain document DOM. Declaring on `:host` alone left every token
+   undefined in dev — `border-(--sw-line)` fell back to currentColor, so the
+   panel came up with black hairlines, unfilled bubbles and no presence dot.
+   Both selectors, so the two contexts render identically.
+
+   An embed can still override any of these from the outside
+   (`support-widget { --sw-accent: … }`) without a rebuild, and the palette reads
+   as one system instead of as literals scattered through the markup. */
+:host,
+:root {
+  --sw-ink: #1f2440; /* headings, bot copy */
+  --sw-ink-soft: #454b68; /* body copy */
+  --sw-muted: #868da8; /* subtitles, placeholder */
+  --sw-faint: #a7adc4; /* timestamps, footer */
+  --sw-line: #e9ebf6; /* hairlines, control borders */
+  --sw-tint: #f1f3fd; /* resting fill for quiet controls */
+  --sw-canvas: #f7f8fe; /* transcript background */
+  --sw-bubble-bot: #eceffb;
+  --sw-accent: #3c77f7;
+  --sw-accent-strong: #1e46d6;
+  --sw-accent-ring: rgba(60, 119, 247, 0.14);
+  --sw-online: #22c55e;
+
+  /* The avatar: the reference's blue-to-violet disc, as a token so the header
+     and every bot row stay in step. */
+  --sw-avatar: linear-gradient(135deg, #3b82fa 0%, #4a63f2 50%, #7b4ff0 100%);
+
+  /* The panel is the only large floating surface, so its shadow is a token too
+     — it has to read as elevation on a white host page and on a dark one. */
+  --sw-panel-shadow: 0 32px 70px -20px rgba(20, 28, 74, 0.35),
+    0 8px 24px -12px rgba(20, 28, 74, 0.18);
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  /* A transcript with no visible scrollbar hides the fact that there is more
+     above, so the scroll track is shown — just quietly, and only on pointer
+     devices where it does not steal layout width from a phone. */
+  .sw-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: #d6daee transparent;
+  }
+  .sw-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+  .sw-scroll::-webkit-scrollbar-thumb {
+    background: #d6daee;
+    border-radius: 999px;
+  }
+  .sw-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+/* The markup uses `animate-in`, `fade-in`, `slide-in-from-bottom-*` and
+   `delay-*`, which come from tailwindcss-animate — a plugin this project does
+   not install, so every entrance animation was silently inert. Defined here
+   rather than adding a dependency for four rules. */
+@layer utilities {
+  @keyframes sw-enter {
+    from {
+      opacity: var(--sw-enter-opacity, 1);
+      transform: translateY(var(--sw-enter-translate-y, 0))
+        scale(var(--sw-enter-scale, 1));
+    }
+  }
+
+  .animate-in {
+    animation: sw-enter 0.3s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .fade-in {
+    --sw-enter-opacity: 0;
+  }
+  .slide-in-from-bottom-2 {
+    --sw-enter-translate-y: 0.5rem;
+  }
+  .slide-in-from-bottom-5 {
+    --sw-enter-translate-y: 1.25rem;
+  }
+
+  .slide-in-from-bottom-3 {
+    --sw-enter-translate-y: 0.75rem;
+  }
+  .zoom-in-95 {
+    --sw-enter-scale: 0.95;
+  }
+
+  /* The typing indicator: a three-dot wave that settles rather than bounces, so
+     a long wait does not read as something flapping in the corner. */
+  @keyframes sw-typing {
+    0%,
+    60%,
+    100% {
+      opacity: 0.35;
+      transform: translateY(0);
+    }
+    30% {
+      opacity: 1;
+      transform: translateY(-3px);
+    }
+  }
+  .sw-typing-dot {
+    animation: sw-typing 1.25s ease-in-out infinite;
+  }
+
+  /* One slow breath on the launcher. It is the only thing on the host page
+     competing for attention, so it must not strobe. */
+  @keyframes sw-halo {
+    0%,
+    100% {
+      opacity: 0.45;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.15;
+      transform: scale(1.35);
+    }
+  }
+  .sw-halo {
+    animation: sw-halo 3.2s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-in,
+    .sw-typing-dot,
+    .sw-halo {
+      animation: none;
+    }
+    .sw-typing-dot {
+      opacity: 0.6;
+    }
+  }
+}

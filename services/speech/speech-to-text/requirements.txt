@@ -1,0 +1,3 @@
+deepgram-sdk
+fastapi
+uvicorn[standard]
