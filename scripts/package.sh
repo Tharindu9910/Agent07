@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Build one deployable folder per service in build/<name>/.
+# Each gets its own copy of libs/common and a single requirements.txt
+# (libs/common/requirements.txt plus the service's own). Terraform can zip
+# these folders (archive_file) or build images from them.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/build"
+rm -rf "$out"
+mkdir -p "$out"
+
+bundle() {
+  local src="$1" name="$2" dest="$out/$2"
+  mkdir -p "$dest"
+  cp -R "$src"/. "$dest"/
+  cp -R "$root/libs/common" "$dest/common"
+  rm -f "$dest/common/requirements.txt"
+  cat "$root/libs/common/requirements.txt" "$src/requirements.txt" \
+    | sed -e 's/#.*//' -e 's/[[:space:]]*$//' | grep -v '^$' | sort -u > "$dest/requirements.txt"
+  find "$dest" -name __pycache__ -prune -exec rm -rf {} +
+  echo "built $name"
+}
+
+while IFS= read -r req; do
+  dir="$(dirname "$req")"
+  rel="${dir#"$root"/}"
+  name="$(echo "${rel#services/}" | tr '/' '-')"
+  bundle "$dir" "$name"
+done < <(find "$root/services" -name requirements.txt | sort)
+
+bundle "$root/apps/realtime" realtime

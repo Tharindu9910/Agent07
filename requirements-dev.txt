@@ -1,0 +1,3 @@
+# Everything needed to run the test suite locally and in CI.
+-r libs/common/requirements.txt
+pytest==9.2.0
