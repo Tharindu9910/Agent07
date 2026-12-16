@@ -1,9 +1,12 @@
 """In-memory stand-ins for Firestore and outbound HTTP, enough for the services' queries."""
 import copy
+import uuid
 from dataclasses import dataclass, field
 
 from google.api_core.exceptions import AlreadyExists, NotFound
 from google.cloud.firestore_v1.transforms import Increment
+
+from providers.base import Message, ModelReply, ToolCall, Usage
 
 
 class Snapshot:
@@ -151,3 +154,31 @@ class FakeHttp:
 
     def to(self, prefix):
         return [c for c in self.calls if c["url"].startswith(prefix)]
+
+
+def say(text, stop="end"):
+    return ModelReply(Message("assistant", text=text, raw=[{"type": "text", "text": text}], provider="fake"), stop,
+                      Usage(10, 5, 0, 0))
+
+
+def use(*calls):
+    """A reply asking for tools, given as (name, arguments) pairs."""
+    tool_calls = [ToolCall(f"call_{uuid.uuid4().hex[:8]}", name, arguments) for name, arguments in calls]
+    return ModelReply(Message("assistant", tool_calls=tool_calls, raw=[{"type": "tool_use"}], provider="fake"),
+                      "tool_use", Usage(10, 5, 0, 0))
+
+
+class FakeModel:
+    """Plays back scripted replies (or raises scripted errors) and records what it was sent."""
+    name = "fake:model"
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def complete(self, system, tools, messages, timeout):
+        self.calls.append({"system": system, "tools": tools, "messages": copy.deepcopy(messages), "timeout": timeout})
+        reply = self.replies.pop(0) if self.replies else say("Hello!")
+        if isinstance(reply, Exception):
+            raise reply
+        return reply

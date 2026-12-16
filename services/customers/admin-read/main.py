@@ -1,7 +1,7 @@
 """Read chosen fields of one customer. Admins only.
 
 The agent does not call this: its tools read through the verified-session
-guardrails in services/agent-tools/tools.py instead.
+guardrails in services/agent/tools.py instead.
 """
 import functions_framework
 

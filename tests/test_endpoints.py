@@ -9,7 +9,9 @@ from argon2 import PasswordHasher
 from conftest import (
     AGENT_SA, AUDIENCE, ORIGIN, TASKS_SA, bearer, call, load_service, service_token, staff_token, widget_token,
 )
+from fakes import FakeModel
 
+import providers
 from common import otp
 
 CUSTOMER = {"nic": "200012345678", "phone_number": "0771234567", "card_number": "4111-0001", "status": "active"}
@@ -27,6 +29,7 @@ def widget_headers(**extra):
 
 # (service, function, method, body, query)
 ENDPOINTS = {
+    "agent-chat": ("agent", "agent_chat", "POST", {"conversation_id": "s1", "message": "hi"}, None),
     "send-message": ("messaging/send-message", "send_message", "POST", {"message": "hi"}, None),
     "text-to-speech": ("speech/text-to-speech", "get_message", "POST", {"message": "hi"}, None),
     "customers-read": ("customers/read", "read_customer_data", "POST", {}, None),
@@ -38,8 +41,6 @@ ENDPOINTS = {
     "otp-send": ("otp/send", "send_otp", "POST", {"phone_number": "0771234567"}, None),
     "otp-validate": ("otp/validate", "validate_otp", "POST", {"phone_number": "0771234567", "otp": "123456"}, None),
     "otp-send-sms": ("otp/send-sms", "send_sms_otp", "POST", {"phone_number": "94771234567", "otp": "123456"}, None),
-    "otp-agent-send": ("otp/agent-send", "agent_otp_send", "POST", {"phone_number": "0771234567", "session_id": "s1"}, None),
-    "otp-agent-validate": ("otp/agent-validate", "agent_otp_validate", "POST", {"phone_number": "0771234567", "otp": "123456", "session_id": "s1"}, None),
     "whatsapp-send": ("whatsapp/send", "send_whatsapp_msg", "POST", {"receiver_number": "94771234567", "msg_body": "hi"}, None),
     "whatsapp-middleware": ("whatsapp/middleware", "whatsapp_midleware_api", "POST", {"receiver_number": "94771234567", "msg_text": "hi"}, None),
 }
@@ -51,7 +52,7 @@ ACCEPTS = {
     "customers-delete": "admin", "customers-admin-edit": "admin",
     "customers-admin-read": "admin",
     "otp-send": "agent+service", "otp-validate": "agent+service",
-    "otp-send-sms": "service", "otp-agent-send": "service", "otp-agent-validate": "service",
+    "otp-send-sms": "service", "agent-chat": "service",
     "whatsapp-send": "agent", "whatsapp-middleware": "service",
 }
 
@@ -80,7 +81,8 @@ def invoke(endpoint, headers):
 
 
 @pytest.fixture
-def upstreams(http):
+def upstreams(http, monkeypatch):
+    monkeypatch.setattr(providers, "get_model", FakeModel)
     http.route("https://agent.example", body={"response": "Hello!"})
     http.route("https://realtime.example", body={"status": "ok"})
     http.route("https://sms-sender.example", body={"success": True})
@@ -283,6 +285,13 @@ def test_send_message_agent_failure(http):
     response = call(load_service("messaging/send-message").send_message, json={"message": "hi"},
                     headers=widget_headers())
     assert response.status_code == 502 and "stack" not in response.get_data(as_text=True)
+
+
+def test_send_message_while_the_agent_is_busy(http):
+    http.route("https://agent.example", status=409, body={"error": "busy"})
+    response = call(load_service("messaging/send-message").send_message, json={"message": "hi"},
+                    headers=widget_headers())
+    assert response.status_code == 409 and "send that again" in response.get_json()["error"]
 
 
 # ---- WhatsApp webhook ----

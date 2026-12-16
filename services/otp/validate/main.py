@@ -2,7 +2,7 @@
 
 When the agent passes a session_id, a correct code also marks that chat session
 as verified for this phone number. Agent tools that change data require it
-(see services/agent-tools/tools.py).
+(see services/agent/tools.py).
 """
 from datetime import datetime, timedelta, timezone
 

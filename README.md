@@ -1,7 +1,8 @@
 # Agentic Support Widget
 
-An embeddable customer-support chat widget with a Python backend: web chat, WhatsApp,
-OTP verification, customer records and speech services.
+An embeddable customer-support chat widget with a Python backend and its own
+tool-calling agent: web chat, WhatsApp, OTP verification, customer records and
+speech services.
 
 ## Layout
 
@@ -15,7 +16,7 @@ OTP verification, customer records and speech services.
 | `services/otp` | One-time passcode send and verify |
 | `services/whatsapp` | WhatsApp Cloud API webhook, worker and sender |
 | `services/speech` | Speech-to-text and text-to-speech |
-| `services/agent-tools` | Guarded functions the agent calls as tools |
+| `services/agent` | The agent: tool-calling loop, guarded tools and model providers |
 | `libs/common` | Shared auth, HTTP, rate limits, OTP and outbound calls |
 | `scripts` | Packaging and staff account setup |
 | `tests` | Test suite for every service |
@@ -23,13 +24,17 @@ OTP verification, customer records and speech services.
 ## Message flow
 
 ```
-widget -> issue-token -> send-message -> agent (AGENT_URL)
+widget -> issue-token -> send-message -> agent <-> model
+                                          |
+                                          +-> guarded tools -> OTP, customer records
    ^                          |
    +------ realtime <---------+
 ```
 
-The agent service is external to this repository. Any HTTP endpoint that accepts
-`{conversation_id, message}` and returns `{response}` will work.
+The agent asks the model what to do, runs the tools it asks for and repeats until
+it has an answer. It keeps the conversation in Firestore. See
+[docs/agent.md](docs/agent.md). The model is Claude by default; other providers
+plug in behind one small interface.
 
 ## Security
 
@@ -40,6 +45,7 @@ are in [docs/security.md](docs/security.md). Highlights:
 
 - Session IDs are chosen by the server and travel only inside signed, origin-bound tokens.
 - Staff sign in with Argon2-hashed passwords and lockout; roles are `agent` and `admin`.
+- The model never chooses which conversation a tool acts for.
 - Agent tools act on an account only after the chat has proved ownership with a one-time passcode.
 - OTPs are random, hashed, short-lived, limited to 3 attempts and single use.
 - The WhatsApp webhook checks Meta's signature and ignores replays.
@@ -83,9 +89,14 @@ cd build/realtime && pip install -r requirements.txt && uvicorn ws_server:app --
 # any HTTP function
 cd build/auth-issue-token && pip install -r requirements.txt
 functions-framework --target=issue_widget_token --port 8081
+
+# the agent (needs ANTHROPIC_API_KEY, which is billed per use)
+cd build/agent && pip install -r requirements.txt
+functions-framework --target=agent_chat --port 9000
 ```
 
 Google Cloud credentials with Firestore access are needed for the functions.
+The tests use a scripted model, so they need no API key and cost nothing.
 Create the first staff account with `python scripts/create_staff.py you@example.com --role admin`.
 
 ## Tests
@@ -97,9 +108,8 @@ pytest
 
 ## Roadmap
 
-- Tool-calling agent loop inside this repository
 - Human approval for write actions
-- Token refresh in the widget
+- An OpenAI provider for the agent
 - Tracing, cost tracking and an evaluation suite
 
 ## License

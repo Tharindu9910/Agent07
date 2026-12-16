@@ -27,11 +27,11 @@ service account.
 | messaging/send-message | yes | widget | 20 per session and 60 per IP, per minute |
 | speech/text-to-speech | yes | widget | 20 per session per minute |
 | speech/speech-to-text (WebSocket) | yes | widget | 10 sessions per hour, 5 minutes and 10 MB each |
+| agent | **no** | send-message and whatsapp/middleware service accounts | 6 model calls per message; one message at a time per conversation |
 | customers/read, add, edit | yes | agent, admin | none |
 | customers/delete, admin-read, admin-edit | yes | admin | none |
 | otp/send | yes | agent, admin, agent service account | 3 per phone per hour; 5 per chat session or 60 per staff member per hour |
 | otp/validate | yes | agent, admin, agent service account | 3 attempts per code |
-| otp/agent-send, agent-validate | **no** | agent service account | as otp/send |
 | otp/send-sms | **no** | otp/send service account | via otp/send |
 | whatsapp/receive | yes | Meta (signed) | Meta's own |
 | whatsapp/middleware | **no** | Cloud Tasks invoker account | queue settings |
@@ -44,18 +44,23 @@ service account.
 
 ## Agent guardrails
 
-Agent tools (`services/agent-tools/tools.py`) enforce these rules in code, so a
+Agent tools (`services/agent/tools.py`) enforce these rules in code, so a
 manipulated model cannot get past them:
 
 1. Reading or changing an account needs `verified_sessions/{session_id}`,
    which only `otp/validate` writes after a correct passcode, for the phone
    number on that account. It expires after 15 minutes.
-2. The session ID comes from the agent runtime, not from the model.
+2. The session ID comes from the agent loop, not from the model. No tool schema
+   has a `session_id`, and a call that supplies one is refused.
 3. The agent can block a card or report it lost, but cannot reactivate it.
 4. Only name, email and address can be changed. Phone number, card number and
    status cannot be changed by the agent.
 5. Identifiers are masked before the model sees them, and every call is logged
    to `audit_log`.
+6. One customer message gets at most 6 model calls and about 45 seconds, and a
+   conversation answers one message at a time.
+7. The model is told that tool results are data, not instructions. Treat that as
+   a hint only; rules 1 to 6 are what protect accounts.
 
 The agent's service account must **not** be allowed to call the customer
 endpoints directly, or it could skip these checks.
@@ -82,6 +87,7 @@ Give each service only the secrets it needs.
 | `WHATSAPP_APP_SECRET` | whatsapp/receive | Meta app secret |
 | `WHATSAPP_VERIFY_TOKEN` | whatsapp/receive | webhook handshake |
 | `DEEPGRAM_API_KEY` | speech/* | |
+| `ANTHROPIC_API_KEY` | agent | Claude API |
 
 Generate them with `openssl rand -base64 48` (or 64 bytes for `STAFF_JWT_SECRET`).
 
@@ -93,10 +99,9 @@ tokens for the target's base URL, so the two values match.
 
 | Receiver | `ALLOWED_CALLERS` / `roles/run.invoker` | Ingress |
 | --- | --- | --- |
-| agent (external) | send-message, whatsapp/middleware | private |
+| agent | send-message, whatsapp/middleware | private |
 | realtime `/push-message` | send-message | public (WebSockets); app checks the token |
-| otp/send, otp/validate | agent, otp/agent-send, otp/agent-validate | public (staff use it) |
-| otp/agent-send, otp/agent-validate | agent | private |
+| otp/send, otp/validate | agent | public (staff use it) |
 | otp/send-sms | otp/send | private |
 | whatsapp/middleware | Cloud Tasks invoker (`TASKS_INVOKER_SA`) | private |
 
@@ -104,8 +109,9 @@ whatsapp/receive needs `roles/cloudtasks.enqueuer` on the queue and
 `roles/iam.serviceAccountUser` on `TASKS_INVOKER_SA`.
 
 Firestore: grant `roles/datastore.user` only to the services that use it, and
-add TTL policies on `expires_at` for `rate_limits`, `otps` and
-`verified_sessions` so old entries are deleted.
+add TTL policies on `expires_at` for `rate_limits`, `otps`,
+`verified_sessions`, `conversations`, `conversation_messages` and
+`conversation_locks` so old entries are deleted.
 
 ## Deployment checklist
 
@@ -120,4 +126,9 @@ add TTL policies on `expires_at` for `rate_limits`, `otps` and
 - Staff tokens cannot be revoked before they expire (30 minutes). Disabling an account stops new sign-ins.
 - Staff sign-in has no second factor yet.
 - Refreshing a widget token does not revoke the old one. It stays valid until it expires (at most 10 minutes).
+- The agent keeps each chat for up to 48 hours, including anything the customer
+  typed, such as a phone number or a passcode. Chat text is also sent to the
+  model provider.
+- The agent has no cost ceiling of its own; the limits are the per-message
+  caps and the callers' rate limits.
 - Rate-limit counters cost one Firestore write and one read per request.

@@ -27,6 +27,7 @@ const COMPACT = '(max-width: 639px)';
 const FINE_POINTER = '(pointer: fine)';
 
 const NEW_SESSION = 'Your session ended, so a new one has started.';
+const STILL_ANSWERING = 'Still answering your last message. Please send that again in a moment.';
 
 const WELCOME = `Hello! 👋
 
@@ -268,10 +269,12 @@ export default function App() {
           return sendMessage(text, token);
         });
       } catch (err) {
-        setLoading(false);
+        // 409: the previous message is still being answered, so keep the spinner.
+        const busy = err.status === 409;
+        if (!busy) setLoading(false);
         setMessageList((prev) => [
           ...prev,
-          { text: err.message, sender: 'system', msgId: prev.length + 1, at: Date.now() },
+          { text: busy ? STILL_ANSWERING : err.message, sender: 'system', msgId: prev.length + 1, at: Date.now() },
         ]);
       }
     },

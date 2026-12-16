@@ -1,2 +1,2 @@
-# Imported by the agent runtime, which must also ship libs/common.
 # Plus libs/common/requirements.txt, merged by scripts/package.sh.
+anthropic==2.21.0

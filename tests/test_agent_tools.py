@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from conftest import ROOT
 
-spec = importlib.util.spec_from_file_location("agent_tools", ROOT / "services" / "agent-tools" / "tools.py")
+spec = importlib.util.spec_from_file_location("agent_tools", ROOT / "services" / "agent" / "tools.py")
 tools = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tools)
 

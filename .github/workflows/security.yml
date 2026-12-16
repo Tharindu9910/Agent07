@@ -25,7 +25,7 @@ jobs:
         run: bandit -q -r services libs apps/realtime scripts
       - name: Dependency vulnerabilities
         run: |
-          cat libs/common/requirements.txt services/*/*/requirements.txt apps/realtime/requirements.txt \
+          cat libs/common/requirements.txt services/*/requirements.txt services/*/*/requirements.txt apps/realtime/requirements.txt \
             | sed -e 's/#.*//' | grep -v '^$' | sort -u > all-requirements.txt
           pip-audit -r all-requirements.txt
 

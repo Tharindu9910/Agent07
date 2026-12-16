@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "libs"))
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "services" / "agent"))
 
 ORIGIN = "https://shop.example"
 AUDIENCE = "https://service.example"

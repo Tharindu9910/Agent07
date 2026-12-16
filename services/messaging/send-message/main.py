@@ -5,7 +5,7 @@ from pydantic import Field
 from common import outbound, ratelimit
 from common.auth import require_widget
 from common.config import env
-from common.errors import UpstreamError
+from common.errors import Conflict, UpstreamError
 from common.http import Reply, client_ip, endpoint, parse_body
 from common.logs import get_logger, mask
 from common.models import Strict
@@ -30,6 +30,8 @@ def send_message(req):
     # The conversation ID comes from the signed token, never from the request body.
     agent = outbound.call_service(
         env("AGENT_URL"), {"conversation_id": session_id, "message": body.message}, timeout=AGENT_TIMEOUT)
+    if agent.status_code == 409:
+        raise Conflict("Still answering your last message. Please send that again in a moment.")
     reply = outbound.ok_json(agent, "agent").get("response")
     if not isinstance(reply, str):
         log.error("Agent reply had no text response")

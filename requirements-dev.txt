@@ -1,5 +1,6 @@
 # Everything needed to run the test suite locally and in CI.
 -r libs/common/requirements.txt
+-r services/agent/requirements.txt
 pytest==9.2.0
 argon2-cffi==25.1.0
 fastapi==0.168.1
