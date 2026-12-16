@@ -33,8 +33,8 @@ widget -> issue-token -> send-message -> agent <-> model
 
 The agent asks the model what to do, runs the tools it asks for and repeats until
 it has an answer. It keeps the conversation in Firestore. See
-[docs/agent.md](docs/agent.md). The model is Claude by default; other providers
-plug in behind one small interface.
+[docs/agent.md](docs/agent.md). The model is OpenAI's gpt-6-luna by default;
+Claude is also supported, and other providers plug in behind one small interface.
 
 ## Security
 
@@ -90,7 +90,7 @@ cd build/realtime && pip install -r requirements.txt && uvicorn ws_server:app --
 cd build/auth-issue-token && pip install -r requirements.txt
 functions-framework --target=issue_widget_token --port 8081
 
-# the agent (needs ANTHROPIC_API_KEY, which is billed per use)
+# the agent (needs OPENAI_API_KEY, which is billed per use)
 cd build/agent && pip install -r requirements.txt
 functions-framework --target=agent_chat --port 9000
 ```
@@ -109,7 +109,6 @@ pytest
 ## Roadmap
 
 - Human approval for write actions
-- An OpenAI provider for the agent
 - Tracing, cost tracking and an evaluation suite
 
 ## License

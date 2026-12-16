@@ -87,7 +87,8 @@ Give each service only the secrets it needs.
 | `WHATSAPP_APP_SECRET` | whatsapp/receive | Meta app secret |
 | `WHATSAPP_VERIFY_TOKEN` | whatsapp/receive | webhook handshake |
 | `DEEPGRAM_API_KEY` | speech/* | |
-| `ANTHROPIC_API_KEY` | agent | Claude API |
+| `OPENAI_API_KEY` | agent | OpenAI API, when `AGENT_PROVIDER=openai` (the default) |
+| `ANTHROPIC_API_KEY` | agent | Claude API, when `AGENT_PROVIDER=anthropic` |
 
 Generate them with `openssl rand -base64 48` (or 64 bytes for `STAFF_JWT_SECRET`).
 

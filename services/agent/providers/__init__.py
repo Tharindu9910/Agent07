@@ -5,11 +5,11 @@ from common.config import ConfigError, env
 
 from .base import ChatModel
 
-PROVIDERS = ("anthropic",)
+PROVIDERS = ("openai", "anthropic")
 
 
 def provider_name() -> str:
-    name = env("AGENT_PROVIDER", "anthropic")
+    name = env("AGENT_PROVIDER", "openai")
     if name not in PROVIDERS:
         raise ConfigError(f"AGENT_PROVIDER must be one of: {', '.join(PROVIDERS)}")
     return name
@@ -17,7 +17,10 @@ def provider_name() -> str:
 
 @lru_cache(maxsize=1)
 def get_model() -> ChatModel:
-    provider_name()
-    from .anthropic import ClaudeModel
+    if provider_name() == "anthropic":
+        from .anthropic import ClaudeModel
 
-    return ClaudeModel()
+        return ClaudeModel()
+    from .openai import OpenAIModel
+
+    return OpenAIModel()

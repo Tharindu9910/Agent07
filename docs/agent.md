@@ -28,7 +28,7 @@ tool call can later be held for a person's approval before it runs.
 | `tools.py` | The tools and their guardrails (see [security.md](security.md)) |
 | `prompt.py` | The system prompt |
 | `history.py` | Conversation storage and the per-conversation lock |
-| `providers/` | One adapter per model vendor |
+| `providers/` | One adapter per model vendor: `openai.py`, `anthropic.py` |
 
 ## History
 
@@ -43,8 +43,14 @@ turn is saved, so the model knows what was done.
 
 ## Settings
 
-See the Agent section of `.env.example`. Claude calls are billed to the
-`ANTHROPIC_API_KEY` account; a claude.ai subscription does not cover them.
+See the Agent section of `.env.example`. `AGENT_PROVIDER` picks the adapter:
+`openai` (the default, `providers/openai.py`, on the Responses API) or
+`anthropic` (`providers/anthropic.py`). Calls are billed to the
+`OPENAI_API_KEY` or `ANTHROPIC_API_KEY` account.
+
+The OpenAI adapter sends `store: false`, so OpenAI keeps no conversation state:
+the history in Firestore is the only copy. Reasoning items come back encrypted
+and are replayed unchanged on the next call.
 
 ## Adding a provider
 
