@@ -4,33 +4,30 @@ Three token types, kept apart so one can never stand in for another:
 
 - widget:  HS256, signed with JWT_SECRET, aud "widget", bound to the page origin.
 - staff:   HS512, signed with STAFF_JWT_SECRET, aud "staff", carries a role.
-- service: a Google-signed ID token (RS256) whose audience is this service's URL
-           and whose service account is listed in ALLOWED_CALLERS.
+- service: EdDSA, signed with the calling service's own key (service_tokens), aud is
+           this service's URL, and the caller is listed in ALLOWED_CALLERS.
 
 Each check pins its algorithm, audience, issuer and "typ" claim.
 """
 import time
 import uuid
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Mapping
 
 import jwt
 
-from .config import env, env_list, secret
+from . import service_tokens
+from .config import env, secret
 from .errors import Forbidden, Unauthorized
 
 WIDGET_ALG = "HS256"
 STAFF_ALG = "HS512"
-SERVICE_ALG = "RS256"
 WIDGET_AUDIENCE = "widget"
 STAFF_AUDIENCE = "staff"
 WIDGET_TOKEN_TTL = 600
 WIDGET_SESSION_TTL = 24 * 60 * 60
 STAFF_TOKEN_TTL = 30 * 60
 ROLES = ("agent", "admin")
-GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"]
-GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs"
 
 _INVALID = "Invalid or expired token"
 
@@ -147,51 +144,27 @@ def require_staff(req, roles=ROLES) -> Principal:
     return _staff_principal(bearer_token(req.headers), roles)
 
 
-# ---- services (Google IAM) ----
-
-@lru_cache(maxsize=1)
-def _google_keys() -> jwt.PyJWKClient:
-    # Caches Google's signing keys, so most checks need no network call.
-    return jwt.PyJWKClient(GOOGLE_CERTS_URL, cache_keys=True, lifespan=3600)
-
+# ---- services ----
 
 def verify_service_token(token: str) -> dict:
-    """Accept a Google ID token minted for this service by an allowed service account.
-
-    SERVICE_AUDIENCE is this service's base URL; outbound.call_service mints
-    tokens with the same value.
-    """
-    try:
-        key = _google_keys().get_signing_key_from_jwt(token).key
-        claims = jwt.decode(
-            token,
-            key,
-            algorithms=[SERVICE_ALG],
-            audience=env("SERVICE_AUDIENCE"),
-            options={"require": ["exp", "iat", "iss", "aud", "email"], "verify_iss": False},
-        )
-    except (jwt.InvalidTokenError, jwt.PyJWKClientError):
-        raise Unauthorized(_INVALID)
-    if claims["iss"] not in GOOGLE_ISSUERS:
-        raise Unauthorized(_INVALID)
-    if claims.get("email_verified") is not True or claims["email"] not in env_list("ALLOWED_CALLERS"):
-        raise Forbidden("Caller is not allowed")
-    return claims
+    """Accept a token minted for this service by an allowed service."""
+    return service_tokens.verify(token)
 
 
 def require_service(req) -> Principal:
     claims = verify_service_token(bearer_token(req.headers))
-    return Principal("service", claims["email"], claims=claims)
+    return Principal("service", claims["sub"], claims=claims)
 
 
 def require_staff_or_service(req, roles=ROLES) -> Principal:
-    """Staff with one of `roles`, or an allowed service account."""
+    """Staff with one of `roles`, or an allowed service."""
     token = bearer_token(req.headers)
     try:
         alg = jwt.get_unverified_header(token).get("alg")
     except jwt.InvalidTokenError:
         raise Unauthorized(_INVALID)
-    if alg == SERVICE_ALG:
+    # Only picks which check to run; each check then pins its own algorithm.
+    if alg == service_tokens.ALGORITHM:
         claims = verify_service_token(token)
-        return Principal("service", claims["email"], claims=claims)
+        return Principal("service", claims["sub"], claims=claims)
     return _staff_principal(token, roles)

@@ -128,4 +128,4 @@ def test_otp_tools_pass_the_session(http):
     assert tools.send_otp(SESSION, "0771234567")["success"]
     assert http.to("https://otp-send.example")[0]["json"]["session_id"] == SESSION
     assert tools.verify_otp(SESSION, "0771234567", "000000")["error"] == "invalid_code"
-    assert http.to("https://otp-validate.example")[0]["headers"]["Authorization"].startswith("Bearer id-token-for:")
+    assert http.to("https://otp-validate.example")[0]["headers"]["Authorization"].startswith("Bearer ")

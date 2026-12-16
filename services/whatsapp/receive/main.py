@@ -1,37 +1,27 @@
-"""WhatsApp webhook: verify Meta's signature, then queue each new text message for the middleware.
+"""WhatsApp webhook: verify Meta's signature, then queue each new text message for the worker.
 
 Security:
 - POST bodies must carry a valid X-Hub-Signature-256 (HMAC-SHA256 with the app secret).
-- The Cloud Task is named after the message ID, so a redelivered or replayed message is queued once.
+- The job is keyed by the message ID, so a redelivered or replayed message is queued once.
 - Messages older than MAX_AGE_SECONDS are ignored.
-- The task calls the middleware with an OIDC token for TASKS_INVOKER_SA; the middleware is private.
+- Answering happens elsewhere (apps/whatsapp-worker), so this function returns quickly.
 """
 import hashlib
 import hmac
-import json
 import time
-from functools import lru_cache
 
 import functions_framework
 from flask import jsonify
-from google.api_core.exceptions import AlreadyExists
 
 from common import whatsapp
 from common.config import env, secret
 from common.errors import UpstreamError
 from common.logs import get_logger, mask
-from common.outbound import audience_for
+from common.store import queue
 
 log = get_logger("whatsapp-receive")
 MAX_AGE_SECONDS = 15 * 60
 MAX_TEXT_CHARS = 4096
-
-
-@lru_cache(maxsize=1)
-def tasks_client():
-    from google.cloud import tasks_v2
-
-    return tasks_v2.CloudTasksClient()
 
 
 def signature_valid(req) -> bool:
@@ -51,26 +41,8 @@ def text_messages(payload: dict):
 
 
 def enqueue(message: dict) -> None:
-    from google.cloud import tasks_v2
-
-    client = tasks_client()
-    queue = (env("GCP_PROJECT"), env("REGION"), env("QUEUE_NAME", "whatsapp-queue"))
-    task_id = "wa-" + hashlib.sha256(message["id"].encode()).hexdigest()[:48]
-    url = env("WHATSAPP_MIDDLEWARE_URL")
-    body = {"receiver_number": message["from"], "msg_text": message["text"]["body"][:MAX_TEXT_CHARS]}
-    task = {
-        "name": client.task_path(*queue, task_id),
-        "http_request": {
-            "http_method": tasks_v2.HttpMethod.POST,
-            "url": url,
-            "headers": {"Content-Type": "application/json"},
-            "body": json.dumps(body).encode(),
-            "oidc_token": {"service_account_email": env("TASKS_INVOKER_SA"), "audience": audience_for(url)},
-        },
-    }
-    try:
-        client.create_task(parent=client.queue_path(*queue), task=task)
-    except AlreadyExists:
+    job_id = "wa-" + hashlib.sha256(message["id"].encode()).hexdigest()[:48]
+    if not queue.enqueue(job_id, message["from"], message["text"]["body"][:MAX_TEXT_CHARS]):
         log.info("Duplicate delivery of a message from %s ignored", mask(message["from"]))
 
 

@@ -1,7 +1,7 @@
 """Tools the support agent calls to look up and change customer data.
 
 The agent loop passes `session_id`: the conversation ID that send-message
-(widget) or the WhatsApp middleware gave it. The model never supplies it:
+(widget) or the WhatsApp worker gave it. The model never supplies it:
 catalog.py leaves it out of the schemas the model sees.
 
 Guardrails live here in code, not in the prompt, so a manipulated model cannot

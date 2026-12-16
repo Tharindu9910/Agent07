@@ -112,11 +112,13 @@ def validate(model: type[BaseModel], payload: dict):
 
 
 def client_ip(req) -> str:
-    """The caller's IP as seen by Google's front end.
+    """The caller's IP as seen by the reverse proxy in front.
 
-    The front end appends the real client address to X-Forwarded-For, so the
+    That proxy appends the real client address to X-Forwarded-For, so the
     rightmost entry is trusted and earlier ones (which the client controls) are
-    ignored. TRUSTED_PROXY_HOPS counts extra proxies in front, such as a load balancer.
+    ignored. TRUSTED_PROXY_HOPS counts further proxies, such as a load balancer.
+    With no proxy at all the header is whatever the client sends, so never expose
+    a function directly.
     """
     hops = int(os.environ.get("TRUSTED_PROXY_HOPS", "0"))
     forwarded = [part.strip() for part in req.headers.get("X-Forwarded-For", "").split(",") if part.strip()]

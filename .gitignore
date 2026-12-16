@@ -13,3 +13,6 @@ __pycache__/
 *.log
 apps/widget/test/screenshots/
 build/
+# Private keys from scripts/service_keys.py
+service-keys/
+*.key

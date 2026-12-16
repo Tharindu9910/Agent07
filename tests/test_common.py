@@ -2,7 +2,7 @@ import time
 
 import jwt
 import pytest
-from conftest import AGENT_SA, ORIGIN, TASKS_SA, bearer, call, service_token, staff_token, widget_token
+from conftest import ORIGIN, bearer, call, service_token, staff_token, widget_token
 from pydantic import BaseModel, ConfigDict
 
 from common import auth, otp, phone, ratelimit
@@ -77,22 +77,7 @@ def test_missing_bearer():
             auth.require_staff(Headers(headers))
 
 
-# ---- service tokens ----
-
-def test_service_token_from_allowed_caller():
-    assert auth.require_service(Headers(bearer(service_token(TASKS_SA)))).subject == TASKS_SA
-
-
-@pytest.mark.parametrize("kwargs, error", [
-    ({"email": "stranger@project.iam.gserviceaccount.com"}, Forbidden),
-    ({"verified": False}, Forbidden),
-    ({"audience": "https://other.example"}, Unauthorized),
-    ({"issuer": "https://evil.example"}, Unauthorized),
-])
-def test_service_token_rejections(kwargs, error):
-    with pytest.raises(error):
-        auth.require_service(Headers(bearer(service_token(**kwargs))))
-
+# ---- service tokens (more in test_service_tokens.py) ----
 
 def test_staff_or_service():
     assert auth.require_staff_or_service(Headers(bearer(service_token()))).kind == "service"
@@ -217,7 +202,3 @@ def test_phone_normalize(raw):
 def test_phone_rejects(raw):
     with pytest.raises(BadRequest):
         phone.normalize(raw)
-
-
-def test_agent_caller_constant():
-    assert AGENT_SA in auth.env_list("ALLOWED_CALLERS")

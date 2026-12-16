@@ -77,7 +77,7 @@ def test_token_in_url_is_not_accepted(client, monkeypatch):
     ({}, 401),
     (bearer("garbage"), 401),
     (bearer(widget_token()), 401),
-    (bearer(service_token("stranger@project.iam.gserviceaccount.com")), 403),
+    (bearer(service_token("stranger")), 403),
     (bearer(service_token()), 404),  # allowed caller, but nobody is connected
 ])
 def test_push_requires_allowed_service(client, headers, status):

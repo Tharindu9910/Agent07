@@ -9,12 +9,13 @@ speech services.
 | Path | Contents |
 | --- | --- |
 | `apps/widget` | Preact web component, built to a single `widget.js` |
+| `apps/whatsapp-worker` | Answers queued WhatsApp messages |
 | `apps/realtime` | FastAPI WebSocket server that pushes replies to the widget |
 | `services/auth` | Widget tokens and staff sign-in |
 | `services/messaging` | Chat message handling |
 | `services/customers` | Customer record functions |
 | `services/otp` | One-time passcode send and verify |
-| `services/whatsapp` | WhatsApp Cloud API webhook, worker and sender |
+| `services/whatsapp` | WhatsApp Cloud API webhook and sender |
 | `services/speech` | Speech-to-text and text-to-speech |
 | `services/agent` | The agent: tool-calling loop, guarded tools and model providers |
 | `libs/common` | Shared auth, HTTP, rate limits, OTP and outbound calls; `store/` is the data layer |
@@ -41,9 +42,9 @@ plug in behind one small interface.
 ## Security
 
 Every endpoint needs one of three credentials: a widget session token, a staff
-token with a role, or a Google ID token from an allowed service account. Shared
-secrets between services are gone. The full matrix, threat model and IAM plan
-are in [docs/security.md](docs/security.md). Highlights:
+token with a role, or a short-lived service token signed with the calling
+service's own key. No secret is shared between services. The full matrix and
+threat model are in [docs/security.md](docs/security.md). Highlights:
 
 - Session IDs are chosen by the server and travel only inside signed, origin-bound tokens.
 - Staff sign in with Argon2-hashed passwords and lockout; roles are `agent` and `admin`.
@@ -108,14 +109,17 @@ functions-framework --target=issue_widget_token --port 8081
 # the agent (needs OPENAI_API_KEY, which is billed per use)
 cd build/agent && pip install -r requirements.txt
 functions-framework --target=agent_chat --port 9000
+
+# answers WhatsApp messages; not a web server
+cd build/whatsapp-worker && pip install -r requirements.txt && python worker.py
 ```
 
-The functions need `DATABASE_URL`. Calls between services still use Google ID
-tokens, and the WhatsApp queue still uses Cloud Tasks.
+The services need `DATABASE_URL`. Services that call each other also need keys
+and allow lists: see [docs/service-auth.md](docs/service-auth.md).
 Create the first staff account with `python scripts/create_staff.py you@example.com --role admin`
 (it reads `DATABASE_URL` too).
 
-## Try the agent without Google Cloud
+## Try the agent locally
 
 `scripts/local_agent.py` runs the agent in the terminal against the local
 database, with in-process OTP services (the passcode is printed instead of sent).

@@ -2,8 +2,8 @@
 
 - /ws: the widget signs in with its token as the first message (common.ws);
   the socket is closed when the chat session ends.
-- /push-message: send-message delivers a reply. Callers need a Google ID token
-  from a service account listed in ALLOWED_CALLERS.
+- /push-message: send-message delivers a reply. Callers need a service
+  token (common.service_tokens) and a name listed in ALLOWED_CALLERS.
 
 Connections live in this process, so run a single instance until a shared
 pub/sub (such as Redis) is added.

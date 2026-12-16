@@ -30,6 +30,7 @@ while IFS= read -r req; do
 done < <(find "$root/services" -name requirements.txt | sort)
 
 bundle "$root/apps/realtime" realtime
+bundle "$root/apps/whatsapp-worker" whatsapp-worker
 
 # The database migration, run once per deploy before the services start.
 mkdir -p "$out/db-migrate/scripts"

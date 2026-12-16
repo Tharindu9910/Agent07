@@ -1,6 +1,6 @@
 """The support agent: answers one customer message, using the guarded tools.
 
-Private: called only by send-message and the WhatsApp middleware.
+Private: called only by send-message and the WhatsApp worker.
 """
 import functions_framework
 from flask import jsonify

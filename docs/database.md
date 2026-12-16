@@ -15,7 +15,7 @@ Core with Alembic would then be the next step.
 
 ## Schema
 
-`db/migrations/0001_init.sql` is the reference. Rules are database constraints:
+The files in `db/migrations/` are the reference. Rules are database constraints:
 unique card numbers, allowed statuses and roles, non-empty phone numbers.
 
 | Table | Holds | Cleared |
@@ -29,6 +29,7 @@ unique card numbers, allowed statuses and roles, non-empty phone numbers.
 | `conversations`, `conversation_messages` | chat history | expiry (48 hours) |
 | `conversation_locks` | one lease per busy conversation | on release or expiry |
 | `audit_log` | every agent tool call, partitioned by month | never |
+| `whatsapp_jobs` | incoming WhatsApp messages and their outcome | expiry (24 hours) |
 
 Readers filter on `expires_at`, so a late cleanup never keeps a session or a
 code valid.
@@ -43,8 +44,28 @@ code valid.
 | No lost or duplicated chat turns | one transaction; primary key `(epoch, seq)` |
 | No overwritten customers | unique indexes, reported as 409 |
 | Lockout that parallel guesses cannot reset | counter and lock time set in one `UPDATE` |
+| Each queued message answered by one worker | `FOR UPDATE SKIP LOCKED` and a lease |
+| A customer's messages answered in order | only the oldest unfinished job per sender can be taken |
 
-`tests/test_store.py` runs each of these with 5 to 50 threads released together.
+`tests/test_store.py` and `tests/test_queue.py` run these with threads released
+together.
+
+## WhatsApp queue
+
+`whatsapp/receive` inserts one job per message, keyed by a hash of Meta's message
+ID, so a redelivery is ignored. `apps/whatsapp-worker` claims jobs with a
+90-second lease. A failed job waits 5 s, 30 s, 2 min, then 10 min, and after the
+fifth attempt stays as `failed` until it expires. Messages older than 15 minutes
+are not answered. To see what went wrong:
+
+```sql
+SELECT status, last_error, count(*) FROM whatsapp_jobs GROUP BY 1, 2;
+```
+
+A new job sends `NOTIFY`, which wakes the workers at once. They also poll every
+2 seconds, and only poll behind PgBouncer, which cannot `LISTEN`. PostgreSQL
+serialises commits that carry a notification; at a very high message rate, drop
+the `NOTIFY` and rely on polling.
 
 ## Roles
 
@@ -62,6 +83,7 @@ code valid.
 docker compose up -d --build postgres   # 127.0.0.1:5432
 python scripts/migrate.py               # once per deploy, before the services
 python scripts/db_maintenance.py --every 60   # or run it from cron each minute
+# apps/whatsapp-worker runs beside the services; see the README
 ```
 
 Migrations are numbered `.sql` files. Never edit one that has been applied: the

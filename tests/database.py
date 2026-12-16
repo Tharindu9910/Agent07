@@ -25,7 +25,7 @@ class Database:
 
     def empty(self) -> None:
         self.run("TRUNCATE customers, customer_history, staff, otps, rate_limits, verified_sessions, "
-                 "conversations, conversation_messages, conversation_locks, audit_log RESTART IDENTITY")
+                 "conversations, conversation_messages, conversation_locks, audit_log, whatsapp_jobs RESTART IDENTITY")
 
     def close(self) -> None:
         self.conn.close()

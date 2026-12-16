@@ -1,7 +1,7 @@
 # The agent
 
 `services/agent` answers one customer message at a time. It takes
-`{conversation_id, message}` from send-message or the WhatsApp middleware and
+`{conversation_id, message}` from send-message or the WhatsApp worker and
 returns `{response}`.
 
 ```
@@ -22,7 +22,7 @@ tool call can later be held for a person's approval before it runs.
 
 | File | Contents |
 | --- | --- |
-| `main.py` | HTTP entry; only allowed service accounts may call it |
+| `main.py` | HTTP entry; only allowed services may call it |
 | `loop.py` | The loop, its limits and the fixed replies |
 | `catalog.py` | What the model is offered: tool schemas and argument checks |
 | `tools.py` | The tools and their guardrails (see [security.md](security.md)) |

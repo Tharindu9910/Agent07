@@ -3,17 +3,19 @@
 The tests need the database from docker-compose.yml:  docker compose up -d --build postgres
 """
 import importlib.util
+import json
 import os
 import sys
 import time
-import types
+import uuid
 from pathlib import Path
 
 import flask
 import jwt
 import psycopg
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 from psycopg.conninfo import conninfo_to_dict
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,8 +26,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 ORIGIN = "https://shop.example"
 AUDIENCE = "https://service.example"
-AGENT_SA = "agent@project.iam.gserviceaccount.com"
-TASKS_SA = "tasks@project.iam.gserviceaccount.com"
+CALLERS = ("agent", "send-message", "whatsapp-worker", "otp-send")
 
 # The app role, as the services use it (point at port 6432 to test through PgBouncer),
 # and the schema owner for setup. Every table in this database is emptied between tests.
@@ -34,6 +35,17 @@ DATABASE_URL = os.environ.get(
 OWNER_URL = os.environ.get(
     "TEST_MIGRATIONS_DATABASE_URL", "postgresql://neoji_owner:neoji_owner_local@127.0.0.1:5432/neoji_test")
 
+from service_keys import public_jwk  # noqa: E402
+
+# A key per service. "stranger" has a registered key but is not an allowed caller.
+KEYS = {name: Ed25519PrivateKey.generate() for name in (*CALLERS, "stranger")}
+JWKS = json.dumps({"keys": [public_jwk(name, f"{name}-1", key) for name, key in KEYS.items()]})
+
+
+def private_pem(key) -> str:
+    return key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()).decode()
+
+
 os.environ.update({
     "JWT_SECRET": "w" * 40,
     "STAFF_JWT_SECRET": "s" * 64,
@@ -41,7 +53,12 @@ os.environ.update({
     "JWT_ISSUER": "test-issuer",
     "ALLOWED_ORIGINS": f"{ORIGIN},https://admin.example",
     "SERVICE_AUDIENCE": AUDIENCE,
-    "ALLOWED_CALLERS": f"{AGENT_SA},{TASKS_SA}",
+    "ALLOWED_CALLERS": ",".join(CALLERS),
+    "SERVICE_PUBLIC_KEYS": JWKS,
+    # Outgoing calls in the tests are signed as this service.
+    "SERVICE_NAME": "agent",
+    "SERVICE_KEY_ID": "agent-1",
+    "SERVICE_SIGNING_KEY": private_pem(KEYS["agent"]),
     "AGENT_URL": "https://agent.example/chat",
     "WEBSOCKET_SERVER_URL": "https://realtime.example/push-message",
     "SMS_SENDER_URL": "https://sms-sender.example/",
@@ -56,11 +73,6 @@ os.environ.update({
     "WHATSAPP_APP_SECRET": "a" * 32,
     "WHATSAPP_PHONE_NUMBER_ID": "123456789",
     "WHATSAPP_BUSINESS_NUMBER": "94770000000",
-    "WHATSAPP_MIDDLEWARE_URL": "https://middleware.example/",
-    "TASKS_INVOKER_SA": TASKS_SA,
-    "GCP_PROJECT": "test-project",
-    "REGION": "test-region",
-    "QUEUE_NAME": "test-queue",
     "DEEPGRAM_API_KEY": "dg-key",
     # Overrides any DATABASE_URL in the shell, so tests never touch development data.
     "DATABASE_URL": DATABASE_URL,
@@ -72,9 +84,6 @@ from common.store import pool  # noqa: E402
 from database import Database  # noqa: E402
 from fakes import FakeHttp  # noqa: E402
 from migrate import migrate  # noqa: E402
-
-_GOOGLE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-
 
 @pytest.fixture(scope="session")
 def _database():
@@ -101,15 +110,7 @@ def database(_database):
 def http(monkeypatch):
     fake = FakeHttp()
     monkeypatch.setattr(outbound.requests, "post", fake)
-    monkeypatch.setattr(outbound, "_id_token", lambda audience: f"id-token-for:{audience}")
     return fake
-
-
-@pytest.fixture(autouse=True)
-def google_keys(monkeypatch):
-    keys = types.SimpleNamespace(
-        get_signing_key_from_jwt=lambda token: types.SimpleNamespace(key=_GOOGLE_KEY.public_key()))
-    monkeypatch.setattr(auth, "_google_keys", lambda: keys)
 
 
 def widget_token(origin=ORIGIN, session="session-1", **claims):
@@ -125,11 +126,13 @@ def staff_token(role="admin", sub="staff@example.com"):
     return auth.issue_staff_token(sub, role)["access_token"]
 
 
-def service_token(email=AGENT_SA, audience=AUDIENCE, verified=True, issuer="https://accounts.google.com"):
+def service_token(service="agent", audience=AUDIENCE, *, key=None, kid=None, algorithm="EdDSA", **claims):
+    """A service's token, with any part replaced to build a bad one. A claim set to None is left out."""
     now = int(time.time())
-    claims = {"iss": issuer, "aud": audience, "email": email, "email_verified": verified,
-              "iat": now, "exp": now + 600, "sub": "1234"}
-    return jwt.encode(claims, _GOOGLE_KEY, algorithm="RS256", headers={"kid": "test"})
+    body = {"iss": service, "sub": service, "aud": audience, "typ": "service",
+            "iat": now, "exp": now + 60, "jti": uuid.uuid4().hex, **claims}
+    return jwt.encode({name: value for name, value in body.items() if value is not None},
+                      key or KEYS[service], algorithm=algorithm, headers={"kid": kid or f"{service}-1"})
 
 
 def bearer(token):

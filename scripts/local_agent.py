@@ -1,4 +1,4 @@
-"""Chat with the agent in the terminal, without Google Cloud.
+"""Chat with the agent in the terminal, without any cloud account.
 
     python scripts/local_agent.py          # scripted model: no API key, no cost
     python scripts/local_agent.py --llm    # the real model (OPENAI_API_KEY, billed per use)

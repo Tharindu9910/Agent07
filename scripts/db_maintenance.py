@@ -15,7 +15,7 @@ import psycopg
 from psycopg import sql
 
 EXPIRING = ("otps", "rate_limits", "verified_sessions", "conversation_locks",
-            "conversation_messages", "conversations")
+            "conversation_messages", "conversations", "whatsapp_jobs")
 BATCH = 5_000
 MONTHS_AHEAD = 3
 LOCAL_URL = "postgresql://neoji_owner:neoji_owner_local@127.0.0.1:5432/neoji"

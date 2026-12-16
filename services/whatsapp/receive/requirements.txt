@@ -1,2 +1,1 @@
 # Plus libs/common/requirements.txt, merged by scripts/package.sh.
-google-cloud-tasks==2.26.0

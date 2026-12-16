@@ -1,4 +1,4 @@
-"""The widget's backend in one process, without Google Cloud.
+"""The widget's backend in one process, without any cloud account.
 
     python scripts/local_backend.py          # scripted model: no API key, no cost
     python scripts/local_backend.py --llm    # the real model (OPENAI_API_KEY, billed per use)
@@ -12,7 +12,7 @@ Serves, on the real handlers:
 
 It uses PostgreSQL, as in local_agent.py (start and migrate it first). Faked:
 the OTP services run in-process and print the code here, and service-to-service
-calls are direct function calls instead of HTTP with Google ID tokens.
+calls are direct function calls instead of HTTP with service tokens.
 """
 import asyncio
 import importlib.util

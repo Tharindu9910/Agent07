@@ -4,10 +4,11 @@ import hmac
 import json
 import time
 
+import jwt
 import pytest
 from argon2 import PasswordHasher
 from conftest import (
-    AGENT_SA, AUDIENCE, ORIGIN, TASKS_SA, bearer, call, load_service, service_token, staff_token, widget_token,
+    AUDIENCE, ORIGIN, bearer, call, load_service, service_token, staff_token, widget_token,
 )
 from fakes import FakeModel
 
@@ -42,7 +43,6 @@ ENDPOINTS = {
     "otp-validate": ("otp/validate", "validate_otp", "POST", {"phone_number": "0771234567", "otp": "123456"}, None),
     "otp-send-sms": ("otp/send-sms", "send_sms_otp", "POST", {"phone_number": "94771234567", "otp": "123456"}, None),
     "whatsapp-send": ("whatsapp/send", "send_whatsapp_msg", "POST", {"receiver_number": "94771234567", "msg_body": "hi"}, None),
-    "whatsapp-middleware": ("whatsapp/middleware", "whatsapp_midleware_api", "POST", {"receiver_number": "94771234567", "msg_text": "hi"}, None),
 }
 
 # Which credential each endpoint accepts. Anything else must be refused.
@@ -53,7 +53,7 @@ ACCEPTS = {
     "customers-admin-read": "admin",
     "otp-send": "agent+service", "otp-validate": "agent+service",
     "otp-send-sms": "service", "agent-chat": "service",
-    "whatsapp-send": "agent", "whatsapp-middleware": "service",
+    "whatsapp-send": "agent",
 }
 
 CREDENTIALS = {
@@ -63,7 +63,7 @@ CREDENTIALS = {
     "agent": lambda: bearer(staff_token("agent")),
     "admin": lambda: bearer(staff_token("admin")),
     "service": lambda: bearer(service_token()),
-    "stranger-service": lambda: bearer(service_token("stranger@project.iam.gserviceaccount.com")),
+    "stranger-service": lambda: bearer(service_token("stranger")),
 }
 
 
@@ -233,7 +233,8 @@ def test_otp_flow_binds_session_for_service(http, database):
     agent = bearer(service_token())
     assert call(send, json={"phone_number": "0771234567", "session_id": "chat-1"}, headers=agent).status_code == 200
     code = http.to("https://sms-sender.example")[0]["json"]["otp"]
-    assert http.to("https://sms-sender.example")[0]["headers"]["Authorization"].startswith("Bearer id-token-for:")
+    sent = http.to("https://sms-sender.example")[0]["headers"]["Authorization"].removeprefix("Bearer ")
+    assert jwt.decode(sent, options={"verify_signature": False})["aud"] == "https://sms-sender.example"
 
     wrong = "000000" if code != "000000" else "111111"
     assert call(validate, json={"phone_number": "0771234567", "otp": wrong, "session_id": "chat-1"},
@@ -302,30 +303,14 @@ def signed(body: bytes, secret="a" * 32):
             "Content-Type": "application/json"}
 
 
-class FakeTasks:
-    def __init__(self):
-        self.tasks = {}
-
-    def queue_path(self, *parts):
-        return "/".join(parts)
-
-    def task_path(self, *parts):
-        return "/".join(parts)
-
-    def create_task(self, parent, task):
-        from google.api_core.exceptions import AlreadyExists
-        if task["name"] in self.tasks:
-            raise AlreadyExists("dup")
-        self.tasks[task["name"]] = task
-
-
 @pytest.fixture
-def webhook(monkeypatch, http):
-    module = load_service("whatsapp/receive")
-    tasks = FakeTasks()
-    monkeypatch.setattr(module, "tasks_client", lambda: tasks)
+def webhook(http):
     http.route("https://graph.facebook.com", body={})
-    return module, tasks
+    return load_service("whatsapp/receive")
+
+
+def jobs(database):
+    return database.all("SELECT * FROM whatsapp_jobs ORDER BY seq")
 
 
 def webhook_body(message_id="wamid.1", sender="94771234567", age=0):
@@ -334,43 +319,38 @@ def webhook_body(message_id="wamid.1", sender="94771234567", age=0):
         "text": {"body": "hello"}}]}}]}]}).encode()
 
 
-def test_webhook_rejects_bad_signatures(webhook):
-    module, tasks = webhook
+def test_webhook_rejects_bad_signatures(webhook, database):
     body = webhook_body()
-    assert call(module.receive_whatsapp_msg, data=body, headers={"Content-Type": "application/json"}).status_code == 401
-    assert call(module.receive_whatsapp_msg, data=body, headers=signed(body, "b" * 32)).status_code == 401
-    assert not tasks.tasks
+    assert call(webhook.receive_whatsapp_msg, data=body, headers={"Content-Type": "application/json"}).status_code == 401
+    assert call(webhook.receive_whatsapp_msg, data=body, headers=signed(body, "b" * 32)).status_code == 401
+    assert not jobs(database)
 
 
-def test_webhook_queues_once_with_oidc(webhook):
-    module, tasks = webhook
+def test_webhook_queues_a_message_once(webhook, database):
     body = webhook_body()
     for _ in range(2):
-        assert call(module.receive_whatsapp_msg, data=body, headers=signed(body)).status_code == 200
-    assert len(tasks.tasks) == 1
-    task = next(iter(tasks.tasks.values()))
-    assert task["http_request"]["oidc_token"]["service_account_email"] == TASKS_SA
+        assert call(webhook.receive_whatsapp_msg, data=body, headers=signed(body)).status_code == 200
+    [job] = jobs(database)
+    assert (job["sender"], job["body"], job["status"]) == ("94771234567", "hello", "pending")
 
 
-def test_webhook_ignores_stale_and_own_messages(webhook):
-    module, tasks = webhook
+def test_webhook_ignores_stale_and_own_messages(webhook, database):
     for body in (webhook_body(age=3600), webhook_body(sender="94770000000")):
-        call(module.receive_whatsapp_msg, data=body, headers=signed(body))
-    assert not tasks.tasks
+        call(webhook.receive_whatsapp_msg, data=body, headers=signed(body))
+    assert not jobs(database)
 
 
 def test_webhook_verification_handshake(webhook):
-    module, _ = webhook
-    ok = call(module.receive_whatsapp_msg, "GET",
+    ok = call(webhook.receive_whatsapp_msg, "GET",
               query={"hub.mode": "subscribe", "hub.verify_token": "wa-verify-token", "hub.challenge": "42"})
     assert ok.status_code == 200 and ok.get_data(as_text=True) == "42"
-    bad = call(module.receive_whatsapp_msg, "GET",
+    bad = call(webhook.receive_whatsapp_msg, "GET",
                query={"hub.mode": "subscribe", "hub.verify_token": "guess", "hub.challenge": "42"})
     assert bad.status_code == 403
 
 
 def test_service_token_audience_must_match():
     handler = load_service("otp/send-sms").send_sms_otp
-    other = bearer(service_token(AGENT_SA, audience="https://other.example"))
+    other = bearer(service_token("otp-send", audience="https://other.example"))
     assert call(handler, json={"phone_number": "94771234567", "otp": "123456"}, headers=other).status_code == 401
     assert AUDIENCE.startswith("https://")
