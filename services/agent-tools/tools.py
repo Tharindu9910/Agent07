@@ -1,219 +1,187 @@
-"""Tool functions the support agent will call: cards, customer records and OTP."""
-import logging
-import os
-from datetime import datetime, timedelta, timezone
+"""Tools the support agent calls to look up and change customer data.
 
-import requests
-from google.cloud import firestore
-from google.cloud import logging as cloud_logging
-from requests.exceptions import RequestException
+The agent runtime passes `session_id`: the conversation ID that send-message
+(widget) or the WhatsApp middleware gave it. The model must never supply it, so
+leave it out of the tool schemas shown to the model.
 
-client = cloud_logging.Client()
-handler = client.get_default_handler()
-cloud_logger = logging.getLogger('cloudLogger')
-cloud_logger.setLevel(logging.INFO)
-cloud_logger.addHandler(handler)
+Guardrails live here in code, not in the prompt, so a manipulated model cannot
+talk its way past them:
+
+- Every tool except send_otp and verify_otp needs the chat session to have
+  proved, by a one-time passcode, that it controls the phone number on the
+  customer's record. Only otp/validate writes that proof (verified_sessions),
+  and it expires after 15 minutes.
+- The agent can only block a card or report it lost. Reactivating a card is a
+  staff action.
+- Contact updates are limited to name, email and address. Phone number, card
+  number and status cannot be changed here.
+- Results are JSON-safe, with identifiers masked before the model sees them.
+- Every call, allowed or refused, is written to audit_log.
+"""
+import functools
+import inspect
+import re
+import time
+import uuid
+
+from pydantic import ValidationError
+
+from common import db, outbound, phone
+from common.config import env
+from common.customers import update_customer
+from common.errors import BadRequest, HttpError
+from common.logs import get_logger, mask
+from common.models import NIC_PATTERN, READABLE_FIELDS, SESSION_PATTERN, CustomerContact
+
+log = get_logger("agent-tools")
+
+AGENT_CARD_STATUSES = ("blocked", "lost")
+SENSITIVE_ARGS = {"phone_number", "nic", "card_id", "otp"}
+MASKED_FIELDS = {"nic", "phone_number", "card_number"}
 
 
-class DataNotFound(Exception):
-    """Raised when the requested data not found"""
+class ToolDenied(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
 
 
-class ExternalAPIError(Exception):
-    """Raised when External api error occurs"""
+def _audit(session_id: str, tool: str, args: dict, result: dict) -> None:
+    safe_args = {k: ("***" if k == "otp" else mask(v)) if k in SENSITIVE_ARGS else v for k, v in args.items()}
+    db.client().collection("audit_log").document(uuid.uuid4().hex).set({
+        "at": time.time(), "session_id": session_id, "tool": tool, "args": safe_args,
+        "success": result.get("success"), "error": result.get("error"),
+    })
 
 
-def service_auth_header():
-    return f"Bearer {os.environ['SERVICE_TOKEN']}"
+def tool(fn):
+    """Validate the session ID, turn every failure into a JSON-safe result, and audit the call."""
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        session_id = str(bound.arguments.get("session_id", ""))
+        try:
+            if not re.fullmatch(SESSION_PATTERN, session_id):
+                raise ToolDenied("invalid_session", "This conversation cannot use account tools.")
+            result = {"success": True, **fn(*args, **kwargs)}
+        except ToolDenied as denied:
+            result = {"success": False, "error": denied.code, "message": denied.message}
+        except HttpError as err:
+            result = {"success": False, "error": "request_failed", "message": err.message}
+        except Exception:
+            log.exception("Tool %s failed", fn.__name__)
+            result = {"success": False, "error": "internal_error",
+                      "message": "Something went wrong. Please try again later."}
+        args_for_audit = {k: v for k, v in bound.arguments.items() if k != "session_id"}
+        _audit(session_id, fn.__name__, args_for_audit, result)
+        return result
+
+    return wrapper
 
 
-def read_card_status(card_id):
+# ---- guards ----
+
+def _verified_phone(session_id: str) -> str:
+    proof = db.client().collection("verified_sessions").document(session_id).get()
+    record = proof.to_dict() if proof.exists else None
+    if not record or record.get("expires_at", 0) < time.time():
+        raise ToolDenied("verification_required",
+                         "Ask the customer for their phone number and verify it with a one-time passcode first.")
+    return record["phone_number"]
+
+
+def _require_owner(session_id: str, customer: dict) -> None:
+    verified = _verified_phone(session_id)
     try:
-        db = firestore.Client(project=os.getenv("GCP_PROJECT"), database=os.getenv("FIRESTORE_DATABASE", "(default)"))
-        customer_ref = db.collection('customers')
-
-        query = customer_ref.where("card_number", "==", card_id).limit(1)
-        docs = list(query.stream())  # convert generator to list
-
-        if not docs:
-            raise DataNotFound("Card Data Not Found")
-
-        customer_data = docs[0].to_dict()
-        card_status = customer_data.get("status")
-        return {"sucess":True,"status":card_status, "message":"Card status retrieved successfully"}
+        owner = phone.normalize(customer.get("phone_number", ""))
+    except BadRequest:
+        owner = None
+    if owner != verified:
+        raise ToolDenied("not_owner", "The verified phone number does not match this account.")
 
 
-    except DataNotFound as e:
-        cloud_logger.error(f"Data Not Found: {e}")
-        return {"sucess":False,"status":None, "message":e}
+def _customer_by(field: str, value: str):
+    if field == "nic":
+        if not re.fullmatch(NIC_PATTERN, value):
+            return None
+        snapshot = db.client().collection("customers").document(value).get()
+        return snapshot if snapshot.exists else None
+    matches = list(db.client().collection("customers").where(field, "==", value).limit(1).stream())
+    return matches[0] if matches else None
 
-    except Exception as e:
-        cloud_logger.error(f"Error reading card status: {e}")
-        return {"sucess":False,"status":None, "message":e}
+
+def _owned_customer(session_id: str, field: str, value: str):
+    snapshot = _customer_by(field, value) if value else None
+    if snapshot is None:
+        # Same answer as a mismatch, so the tool cannot be used to probe which accounts exist.
+        _verified_phone(session_id)
+        raise ToolDenied("not_owner", "The verified phone number does not match this account.")
+    _require_owner(session_id, snapshot.to_dict())
+    return snapshot
 
 
-def change_card_status(card_id,status):
+def _masked(record: dict, fields) -> dict:
+    return {name: mask(record.get(name)) if name in MASKED_FIELDS else record.get(name) for name in fields}
+
+
+# ---- tools ----
+
+@tool
+def send_otp(session_id: str, phone_number: str) -> dict:
+    response = outbound.call_service(env("OTP_SEND_URL"), {"phone_number": phone_number, "session_id": session_id})
+    if response.status_code == 400:
+        raise ToolDenied("invalid_phone", "That phone number is not valid.")
+    if response.status_code == 429:
+        raise ToolDenied("rate_limited", "Too many codes requested. Ask the customer to try again later.")
+    data = outbound.ok_json(response, "otp-send").get("data", {})
+    return {"data": {"masked_phone": data.get("masked_phone"), "expires_in": data.get("expires_in")},
+            "message": "A one-time passcode was sent by SMS."}
+
+
+@tool
+def verify_otp(session_id: str, phone_number: str, otp: str) -> dict:
+    payload = {"phone_number": phone_number, "otp": str(otp), "session_id": session_id}
+    response = outbound.call_service(env("OTP_VALIDATE_URL"), payload)
+    if response.status_code in (400, 429):
+        raise ToolDenied("invalid_code", "That code is wrong or has expired.")
+    outbound.ok_json(response, "otp-validate")
+    return {"message": "Phone number verified."}
+
+
+@tool
+def read_card_status(session_id: str, card_id: str) -> dict:
+    record = _owned_customer(session_id, "card_number", card_id).to_dict()
+    return {"status": record.get("status"), "message": "Card status retrieved."}
+
+
+@tool
+def change_card_status(session_id: str, card_id: str, status: str) -> dict:
+    status = str(status).strip().lower()
+    if status not in AGENT_CARD_STATUSES:
+        raise ToolDenied("status_not_allowed", "I can only block a card or report it lost. A staff member can reactivate it.")
+    snapshot = _owned_customer(session_id, "card_number", card_id)
+    update_customer(snapshot.id, {"status": status}, actor=f"agent:{session_id}")
+    return {"status": status, "message": "Card status updated."}
+
+
+@tool
+def read_customer_data(session_id: str, nic: str, fields: list | None = None) -> dict:
+    wanted = list(fields or READABLE_FIELDS)
+    unknown = [name for name in wanted if name not in READABLE_FIELDS]
+    if unknown:
+        raise ToolDenied("field_not_allowed", f"These fields cannot be read: {', '.join(map(str, unknown))}.")
+    record = _owned_customer(session_id, "nic", str(nic)).to_dict()
+    return {"data": _masked(record, wanted), "message": "Customer data retrieved."}
+
+
+@tool
+def update_customer_data(session_id: str, nic: str, update_data: dict) -> dict:
     try:
-        db = firestore.Client(project=os.getenv("GCP_PROJECT"), database=os.getenv("FIRESTORE_DATABASE", "(default)"))
-        current_time = datetime.now(timezone.utc)
-        customer_ref = db.collection('customers')
-
-        query = customer_ref.where("card_number", "==", card_id).limit(1)
-        docs = list(query.stream())
-
-        if not docs:
-            raise DataNotFound("Card Data Not Found")
-
-        doc_ref = docs[0].reference
-        doc_ref.update({"status": status, "updated_at": current_time  })
-        return {"sucess":True, "message":"Card status updated successfully"}
-
-
-    except DataNotFound as e:
-        cloud_logger.error(f"Data Not Found: {e}")
-        return {"sucess":False,"message":e}
-
-    except Exception as e:
-        cloud_logger.error(f"Error reading card status: {e}")
-        return {"sucess":False,"message":e}
-
-def update_customer_data(card_number:str,update_data:dict,forward_headers:dict):
-
-    UPDATE_DATA = os.environ["CUSTOMER_UPDATE_URL"]
-    try:
-        response = requests.post(UPDATE_DATA,params={"card_id": card_number},json=update_data, headers=forward_headers)
-        if response.status_code != 200:
-            error_msg = (
-                f"Failed to update data: {response.status_code}: {response.text}"
-            )
-            cloud_logger.error(error_msg)
-            raise ExternalAPIError("Failed to update data. Please try agin later")
-        return {"sucess":True,"data":response.json().get("data"),"message":"Successfully updated the data"}
-
-    except ExternalAPIError as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"data":{},"message":"Failed to update data. Please try agin later"}
-    except RequestException as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"data":{},"message":"Failed to update data. Please try agin later"}
-    except Exception as e:
-        cloud_logger.error(f"Unexpected error: {e}")
-        return {"sucess":False,"data":{},"message":"Failed to update data. Please try agin later"}
-
-def read_customer_data(nic:str,fields:list):
-    headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
-        'Authorization': service_auth_header(),
-        'Content-Type': 'application/json'
-    }
-    data_obj = {
-        "fields":fields,
-        "nic": nic
-    }
-    READ_DATA = os.environ["CUSTOMER_READ_URL"]
-    try:
-        response = requests.post(READ_DATA,json=data_obj, headers=headers)
-        if response.status_code != 200:
-            error_msg = (
-                f"Failed to Read data: {response.status_code}: {response.text}"
-            )
-            cloud_logger.error(error_msg)
-            raise ExternalAPIError("Failed to read data. Please try agin later")
-        return {"sucess":True,"data":response.json().get("data"),"message":"Successfully read the data"}
-
-    except ExternalAPIError as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"data":{},"message":"Failed to read data. Please try agin later"}
-    except RequestException as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"data":{},"message":"Failed to read data. Please try agin later"}
-    except Exception as e:
-        cloud_logger.error(f"Unexpected error: {e}")
-        return {"sucess":False,"data":{},"message":"Failed to read data. Please try agin later"}
-
-def send_otp(phone_number:str):
-    headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
-        'Authorization': service_auth_header(),
-        'Content-Type': 'application/json'
-    }
-    SEND_OPT = os.environ["OTP_SEND_URL"]
-    current_time = datetime.now(timezone.utc)
-    expiry_time = current_time + timedelta(minutes=5)
-    masked = f"+{phone_number[:5]}****{phone_number[-3:]}"
-    data_obj = {
-        "phone_number": phone_number
-    }
-    try:
-        response = requests.post(SEND_OPT,json=data_obj, headers=headers)
-        if response.status_code != 200:
-            if response.status_code == 400:
-                raise ExternalAPIError(response.text)
-            error_msg = (
-                f"Failed to send OTP: {response.status_code}: {response.text}"
-            )
-            cloud_logger.error(error_msg)
-            raise ExternalAPIError("Failed to send OTP. Please try agin later")
-        data = {
-            "otp_sent_at": current_time.isoformat(),
-            "expires_in": expiry_time.isoformat(),
-            "masked_phone": masked
-        }
-        return {"sucess":True,"data":data,"message":"OTP sent successfully"}
-
-    except ExternalAPIError as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"message":{e}}
-    except RequestException as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"message":"Failed to send OTP. Please try agin later"}
-    except Exception as e:
-        cloud_logger.error(f"Unexpected error: {e}")
-        return {"sucess":False,"message":"Unexpected error:Failed to send OTP. Please try agin later"}
-
-def verify_otp(phone_number:str,otp:str):
-    headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
-        'Authorization': service_auth_header(),
-        'Content-Type': 'application/json'
-    }
-    VERIFY_OPT = os.environ["OTP_VALIDATE_URL"]
-    current_time = datetime.now(timezone.utc)
-    data_obj = {
-        "phone_number": phone_number,
-        "otp":otp
-    }
-    try:
-        response = requests.post(VERIFY_OPT,json=data_obj, headers=headers)
-        if response.status_code != 200:
-            if response.status_code == 408:
-                raise ExternalAPIError("OTP has expired. Please request a new one.")
-            if response.status_code == 400:
-                raise ExternalAPIError("Invalid OTP. Please check and try again.")
-            error_msg = (
-                f"Failed to verify OTP: {response.status_code}: {response.text}"
-            )
-            cloud_logger.error(error_msg)
-            raise ExternalAPIError("Failed to verify OTP. Please try again later")
-        return {"sucess":True,"data":{"verified_at": current_time.isoformat()},"message":"OTP verified successfully"}
-
-    except ExternalAPIError as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"message":{e}}
-    except RequestException as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        return {"sucess":False,"message":"Failed to verify OTP. Please try again later"}
-    except Exception as e:
-        cloud_logger.error(f"Unexpected error: {e}")
-        return {"sucess":False,"message":"Unexpected error:Failed to verify OTP. Please try again later"}
+        changes = CustomerContact.model_validate(update_data or {}).model_dump(exclude_none=True)
+    except ValidationError:
+        raise ToolDenied("field_not_allowed", "Only name, email and address can be changed here.")
+    snapshot = _owned_customer(session_id, "nic", str(nic))
+    update_customer(snapshot.id, changes, actor=f"agent:{session_id}")
+    return {"data": {"updated_fields": sorted(changes)}, "message": "Customer details updated."}

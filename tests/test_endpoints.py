@@ -49,7 +49,7 @@ ACCEPTS = {
     "send-message": "widget", "text-to-speech": "widget",
     "customers-read": "agent", "customers-add": "agent", "customers-edit": "agent",
     "customers-delete": "admin", "customers-admin-edit": "admin",
-    "customers-admin-read": "admin+service",
+    "customers-admin-read": "admin",
     "otp-send": "agent+service", "otp-validate": "agent+service",
     "otp-send-sms": "service", "otp-agent-send": "service", "otp-agent-validate": "service",
     "whatsapp-send": "agent", "whatsapp-middleware": "service",
