@@ -1,7 +1,7 @@
 """Agent tool guardrails: nothing about an account is read or changed without OTP proof of ownership."""
 import importlib.util
 import json
-import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from conftest import ROOT
@@ -25,7 +25,7 @@ def accounts(fake_db):
 @pytest.fixture
 def verified(fake_db):
     fake_db.data["verified_sessions"] = {
-        SESSION: {"phone_number": "94771234567", "expires_at": time.time() + 600}}
+        SESSION: {"phone_number": "94771234567", "expires_at": datetime.now(timezone.utc) + timedelta(minutes=10)}}
 
 
 def test_everything_needs_verification(accounts):
@@ -41,7 +41,8 @@ def test_everything_needs_verification(accounts):
 
 
 def test_verification_expires(fake_db):
-    fake_db.data["verified_sessions"] = {SESSION: {"phone_number": "94771234567", "expires_at": time.time() - 1}}
+    fake_db.data["verified_sessions"] = {SESSION: {"phone_number": "94771234567",
+                                                   "expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}}
     assert tools.read_card_status(SESSION, OWNER["card_number"])["error"] == "verification_required"
 
 
@@ -103,7 +104,7 @@ def test_results_are_json_safe_and_audited(fake_db, verified):
         json.dumps(result)
     audit = list(fake_db.data["audit_log"].values())
     assert [entry["tool"] for entry in audit] == ["read_card_status", "change_card_status", "verify_otp"]
-    stored = json.dumps(audit)
+    stored = json.dumps(audit, default=str)
     assert "4111-0001" not in stored and "123456" not in stored and "0771234567" not in stored
 
 

@@ -191,8 +191,8 @@ def test_otp_attempts_are_limited():
 
 def test_otp_expires(monkeypatch):
     code = otp.issue(PHONE)
-    later = time.time() + otp.TTL_SECONDS + 1
-    monkeypatch.setattr(otp.time, "time", lambda: later)
+    later = otp.datetime.now(otp.timezone.utc) + otp.timedelta(seconds=otp.TTL_SECONDS + 1)
+    monkeypatch.setattr(otp, "datetime", type("FrozenClock", (otp.datetime,), {"now": staticmethod(lambda tz=None: later)}))
     with pytest.raises(BadRequest):
         otp.verify(PHONE, code)
 

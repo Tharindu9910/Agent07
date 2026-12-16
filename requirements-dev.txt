@@ -5,3 +5,5 @@ argon2-cffi==25.1.0
 fastapi==0.168.1
 google-cloud-tasks==2.26.0
 httpx==0.29.0
+bandit==1.9.4
+pip-audit==2.10.1

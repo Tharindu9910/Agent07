@@ -2,7 +2,7 @@
 import hashlib
 import hmac
 import secrets
-import time
+from datetime import datetime, timedelta, timezone
 
 from google.api_core.exceptions import NotFound
 from google.cloud import firestore
@@ -33,7 +33,7 @@ def issue(phone: str) -> str:
     _ref(phone).set({
         "hash": _hmac(f"code:{phone}:{code}"),
         "attempts": 0,
-        "expires_at": time.time() + TTL_SECONDS,
+        "expires_at": datetime.now(timezone.utc) + timedelta(seconds=TTL_SECONDS),
     })
     return code
 
@@ -47,7 +47,8 @@ def verify(phone: str, code: str) -> None:
     except NotFound:
         raise BadRequest(_REJECTED)
     record = ref.get().to_dict() or {}
-    expired = record.get("expires_at", 0) < time.time()
+    expires_at = record.get("expires_at")
+    expired = expires_at is None or expires_at < datetime.now(timezone.utc)
     attempts = record.get("attempts", MAX_ATTEMPTS + 1)
     matches = hmac.compare_digest(record.get("hash", ""), _hmac(f"code:{phone}:{code}"))
     if matches and not expired and attempts <= MAX_ATTEMPTS:

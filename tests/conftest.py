@@ -33,7 +33,6 @@ os.environ.update({
     "SMS_SENDER_URL": "https://sms-sender.example/",
     "OTP_SEND_URL": "https://otp-send.example/",
     "OTP_VALIDATE_URL": "https://otp-validate.example/",
-    "CUSTOMER_READ_URL": "https://customer-read.example/",
     "SMS_API_URL": "https://sms.example/api",
     "SMS_SENDER_ID": "Support",
     "OTP_USER": "sms-user",

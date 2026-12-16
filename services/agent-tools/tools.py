@@ -21,8 +21,8 @@ talk its way past them:
 import functools
 import inspect
 import re
-import time
 import uuid
+from datetime import datetime, timezone
 
 from pydantic import ValidationError
 
@@ -49,7 +49,7 @@ class ToolDenied(Exception):
 def _audit(session_id: str, tool: str, args: dict, result: dict) -> None:
     safe_args = {k: ("***" if k == "otp" else mask(v)) if k in SENSITIVE_ARGS else v for k, v in args.items()}
     db.client().collection("audit_log").document(uuid.uuid4().hex).set({
-        "at": time.time(), "session_id": session_id, "tool": tool, "args": safe_args,
+        "at": datetime.now(timezone.utc), "session_id": session_id, "tool": tool, "args": safe_args,
         "success": result.get("success"), "error": result.get("error"),
     })
 
@@ -86,7 +86,7 @@ def tool(fn):
 def _verified_phone(session_id: str) -> str:
     proof = db.client().collection("verified_sessions").document(session_id).get()
     record = proof.to_dict() if proof.exists else None
-    if not record or record.get("expires_at", 0) < time.time():
+    if not record or not record.get("expires_at") or record["expires_at"] < datetime.now(timezone.utc):
         raise ToolDenied("verification_required",
                          "Ask the customer for their phone number and verify it with a one-time passcode first.")
     return record["phone_number"]

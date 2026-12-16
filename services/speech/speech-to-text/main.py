@@ -67,4 +67,4 @@ async def listen(websocket: WebSocket):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), ws_max_size=64 * 1024)  # nosec B104
+    uvicorn.run(app, host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")), ws_max_size=64 * 1024)

@@ -1,0 +1,122 @@
+# Security design
+
+How the system decides who may do what, and what infrastructure must provide.
+The IAM and secret tables are written to be turned into Terraform directly.
+
+## Callers and credentials
+
+| Caller | Credential | Checked by |
+| --- | --- | --- |
+| Website visitor (widget) | HS256 token, `aud=widget`, signed with `JWT_SECRET`, bound to the page origin, 10-minute life, 24-hour session | `auth.require_widget` |
+| Staff (agent or admin) | HS512 token, `aud=staff`, signed with `STAFF_JWT_SECRET`, carries `role`, 30-minute life | `auth.require_staff` |
+| Another service | Google-signed ID token for the receiver's URL, from a service account in `ALLOWED_CALLERS` | `auth.require_service` |
+| Meta (WhatsApp webhook) | `X-Hub-Signature-256` HMAC with `WHATSAPP_APP_SECRET` | `whatsapp/receive` |
+
+Each check pins the algorithm, audience, issuer and token type, so one kind of
+token can never be used as another. Service tokens replace shared secrets:
+there is nothing to leak or rotate, and a call can only come from a known
+service account.
+
+## Endpoint matrix
+
+| Endpoint | Public? | Who may call | Rate limits |
+| --- | --- | --- | --- |
+| auth/issue-token | yes | any page on an allowed origin | 30 per IP per hour |
+| auth/refresh-token | yes | widget token (up to 10 minutes after expiry) | 20 per session per hour |
+| auth/staff-login | yes | anyone with staff credentials; 5 failures lock for 15 minutes | 20 per IP, 10 per email, per 15 minutes |
+| messaging/send-message | yes | widget | 20 per session and 60 per IP, per minute |
+| speech/text-to-speech | yes | widget | 20 per session per minute |
+| speech/speech-to-text (WebSocket) | yes | widget | 10 sessions per hour, 5 minutes and 10 MB each |
+| customers/read, add, edit | yes | agent, admin | none |
+| customers/delete, admin-read, admin-edit | yes | admin | none |
+| otp/send | yes | agent, admin, agent service account | 3 per phone per hour; 5 per chat session or 60 per staff member per hour |
+| otp/validate | yes | agent, admin, agent service account | 3 attempts per code |
+| otp/agent-send, agent-validate | **no** | agent service account | as otp/send |
+| otp/send-sms | **no** | otp/send service account | via otp/send |
+| whatsapp/receive | yes | Meta (signed) | Meta's own |
+| whatsapp/middleware | **no** | Cloud Tasks invoker account | queue settings |
+| whatsapp/send | yes | agent, admin | 60 per staff member per minute |
+| realtime `/ws` | yes | widget (token in first message) | 5 sockets per session |
+| realtime `/push-message` | yes* | send-message service account | none |
+
+\* The realtime server must accept browser WebSockets, so it is public, and
+`/push-message` checks the Google ID token itself.
+
+## Agent guardrails
+
+Agent tools (`services/agent-tools/tools.py`) enforce these rules in code, so a
+manipulated model cannot get past them:
+
+1. Reading or changing an account needs `verified_sessions/{session_id}`,
+   which only `otp/validate` writes after a correct passcode, for the phone
+   number on that account. It expires after 15 minutes.
+2. The session ID comes from the agent runtime, not from the model.
+3. The agent can block a card or report it lost, but cannot reactivate it.
+4. Only name, email and address can be changed. Phone number, card number and
+   status cannot be changed by the agent.
+5. Identifiers are masked before the model sees them, and every call is logged
+   to `audit_log`.
+
+The agent's service account must **not** be allowed to call the customer
+endpoints directly, or it could skip these checks.
+
+## OTP
+
+Six digits from `secrets`, stored only as an HMAC (keyed with `OTP_HASH_KEY`),
+under a hashed document ID. A code expires after 2 minutes, allows 3 attempts
+and is deleted once used. Attempts are counted with an atomic increment, so
+parallel guesses cannot get more than 3 tries.
+
+## Secrets
+
+Store each one in Secret Manager and inject it as an environment variable.
+Give each service only the secrets it needs.
+
+| Secret | Used by | Notes |
+| --- | --- | --- |
+| `JWT_SECRET` | issue-token, refresh-token, send-message, text-to-speech, realtime, speech-to-text | at least 32 random bytes |
+| `STAFF_JWT_SECRET` | staff-login, customers/*, otp/send, otp/validate, whatsapp/send | at least 64 random bytes |
+| `OTP_HASH_KEY` | otp/send, otp/validate | at least 32 random bytes |
+| `OTP_USER`, `OTP_PASSWORD` | otp/send-sms | SMS provider |
+| `WHATSAPP_ACCESS_TOKEN` | whatsapp/receive, middleware, send | |
+| `WHATSAPP_APP_SECRET` | whatsapp/receive | Meta app secret |
+| `WHATSAPP_VERIFY_TOKEN` | whatsapp/receive | webhook handshake |
+| `DEEPGRAM_API_KEY` | speech/* | |
+
+Generate them with `openssl rand -base64 48` (or 64 bytes for `STAFF_JWT_SECRET`).
+
+## IAM for Terraform
+
+One service account per service. Set `SERVICE_AUDIENCE` on each receiver to
+its own base URL (`https://host`, no path). `outbound.call_service` mints
+tokens for the target's base URL, so the two values match.
+
+| Receiver | `ALLOWED_CALLERS` / `roles/run.invoker` | Ingress |
+| --- | --- | --- |
+| agent (external) | send-message, whatsapp/middleware | private |
+| realtime `/push-message` | send-message | public (WebSockets); app checks the token |
+| otp/send, otp/validate | agent, otp/agent-send, otp/agent-validate | public (staff use it) |
+| otp/agent-send, otp/agent-validate | agent | private |
+| otp/send-sms | otp/send | private |
+| whatsapp/middleware | Cloud Tasks invoker (`TASKS_INVOKER_SA`) | private |
+
+whatsapp/receive needs `roles/cloudtasks.enqueuer` on the queue and
+`roles/iam.serviceAccountUser` on `TASKS_INVOKER_SA`.
+
+Firestore: grant `roles/datastore.user` only to the services that use it, and
+add TTL policies on `expires_at` for `rate_limits`, `otps` and
+`verified_sessions` so old entries are deleted.
+
+## Deployment checklist
+
+- `ALLOWED_ORIGINS`: the exact sites that embed the widget, plus the staff console. Never `*`.
+- Run the realtime server as a single instance until connections move to a shared pub/sub.
+- Put Cloud Armor or API Gateway in front of the public endpoints for per-IP limits at the edge.
+- Set `TRUSTED_PROXY_HOPS=1` if a load balancer sits in front of the functions.
+- Create the first admin with `scripts/create_staff.py`.
+
+## Known limits
+
+- Staff tokens cannot be revoked before they expire (30 minutes). Disabling an account stops new sign-ins.
+- Staff sign-in has no second factor yet.
+- Rate-limit counters cost one Firestore write and one read per request.
