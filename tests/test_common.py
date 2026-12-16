@@ -154,15 +154,15 @@ def test_client_ip_ignores_spoofed_entries(monkeypatch):
 
 # ---- rate limits ----
 
-def test_rate_limit(fake_db):
+def test_rate_limit(database):
     for _ in range(3):
         ratelimit.hit("scope", "key", limit=3, window=60)
     with pytest.raises(TooManyRequests) as err:
         ratelimit.hit("scope", "key", limit=3, window=60)
     assert 1 <= int(err.value.headers["Retry-After"]) <= 60
     ratelimit.hit("scope", "other-key", limit=3, window=60)
-    stored = str(fake_db.data)
-    assert "key" not in stored.replace("other-key", "")  # keys are hashed
+    stored = [row["id"] for row in database.all("SELECT id FROM rate_limits")]
+    assert stored and "key" not in str(stored)  # keys are hashed
 
 
 # ---- OTP ----
@@ -170,10 +170,11 @@ def test_rate_limit(fake_db):
 PHONE = "94771234567"
 
 
-def test_otp_is_single_use_and_hashed(fake_db):
+def test_otp_is_single_use_and_hashed(database):
     code = otp.issue(PHONE)
     assert len(code) == 6 and code.isdigit()
-    assert code not in str(fake_db.data) and PHONE not in str(fake_db.data)
+    stored = str(database.all("SELECT id, hash FROM otps"))
+    assert code not in stored and PHONE not in stored
     otp.verify(PHONE, code)
     with pytest.raises(BadRequest):
         otp.verify(PHONE, code)
@@ -189,10 +190,9 @@ def test_otp_attempts_are_limited():
         otp.verify(PHONE, code)
 
 
-def test_otp_expires(monkeypatch):
+def test_otp_expires(database):
     code = otp.issue(PHONE)
-    later = otp.datetime.now(otp.timezone.utc) + otp.timedelta(seconds=otp.TTL_SECONDS + 1)
-    monkeypatch.setattr(otp, "datetime", type("FrozenClock", (otp.datetime,), {"now": staticmethod(lambda tz=None: later)}))
+    database.run("UPDATE otps SET expires_at = now() - interval '1 second'")
     with pytest.raises(BadRequest):
         otp.verify(PHONE, code)
 

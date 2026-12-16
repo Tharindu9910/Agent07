@@ -49,7 +49,7 @@ See the Agent section of `.env.example`. `AGENT_PROVIDER` picks the adapter:
 `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` account.
 
 The OpenAI adapter sends `store: false`, so OpenAI keeps no conversation state:
-the history in Firestore is the only copy. Reasoning items come back encrypted
+the history in our database is the only copy. Reasoning items come back encrypted
 and are replayed unchanged on the next call.
 
 ## Adding a provider

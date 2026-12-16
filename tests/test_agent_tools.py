@@ -17,15 +17,22 @@ OTHER = {"nic": "199912345678", "phone_number": "0779999999", "card_number": "41
 
 
 @pytest.fixture(autouse=True)
-def accounts(fake_db):
-    fake_db.data["customers"] = {OWNER["nic"]: dict(OWNER), OTHER["nic"]: dict(OTHER)}
-    return fake_db.data["customers"]
+def accounts(database):
+    """The two customers; call it with one of them to read the current row."""
+    database.add("customers", **OWNER)
+    database.add("customers", **OTHER)
+    return lambda who: database.one("SELECT * FROM customers WHERE nic = %s", who["nic"])
+
+
+def verify(database, seconds):
+    database.add("verified_sessions", session_id=SESSION, phone_number="94771234567",
+                 verified_at=datetime.now(timezone.utc),
+                 expires_at=datetime.now(timezone.utc) + timedelta(seconds=seconds))
 
 
 @pytest.fixture
-def verified(fake_db):
-    fake_db.data["verified_sessions"] = {
-        SESSION: {"phone_number": "94771234567", "expires_at": datetime.now(timezone.utc) + timedelta(minutes=10)}}
+def verified(database):
+    verify(database, 600)
 
 
 def test_everything_needs_verification(accounts):
@@ -37,26 +44,25 @@ def test_everything_needs_verification(accounts):
     ]
     assert all(result == {"success": False, "error": "verification_required", "message": result["message"]}
                for result in calls)
-    assert accounts[OWNER["nic"]]["status"] == "active" and accounts[OWNER["nic"]]["name"] == "Owner"
+    assert accounts(OWNER)["status"] == "active" and accounts(OWNER)["name"] == "Owner"
 
 
-def test_verification_expires(fake_db):
-    fake_db.data["verified_sessions"] = {SESSION: {"phone_number": "94771234567",
-                                                   "expires_at": datetime.now(timezone.utc) - timedelta(seconds=1)}}
+def test_verification_expires(database):
+    verify(database, -1)
     assert tools.read_card_status(SESSION, OWNER["card_number"])["error"] == "verification_required"
 
 
 def test_owner_can_block_own_card(verified, accounts):
     result = tools.change_card_status(SESSION, OWNER["card_number"], " Blocked ")
-    assert result["success"] and accounts[OWNER["nic"]]["status"] == "blocked"
-    assert accounts[OWNER["nic"]]["updated_by"] == f"agent:{SESSION}"
+    assert result["success"] and accounts(OWNER)["status"] == "blocked"
+    assert accounts(OWNER)["updated_by"] == f"agent:{SESSION}"
 
 
 def test_cannot_touch_someone_elses_account(verified, accounts):
     assert tools.change_card_status(SESSION, OTHER["card_number"], "blocked")["error"] == "not_owner"
     assert tools.read_customer_data(SESSION, OTHER["nic"])["error"] == "not_owner"
     assert tools.update_customer_data(SESSION, OTHER["nic"], {"name": "x"})["error"] == "not_owner"
-    assert accounts[OTHER["nic"]]["status"] == "active"
+    assert accounts(OTHER)["status"] == "active"
 
 
 def test_missing_and_existing_accounts_look_the_same(verified):
@@ -65,10 +71,10 @@ def test_missing_and_existing_accounts_look_the_same(verified):
     assert missing == other
 
 
-def test_agent_cannot_reactivate_cards(verified, accounts):
-    accounts[OWNER["nic"]]["status"] = "blocked"
+def test_agent_cannot_reactivate_cards(database, verified, accounts):
+    database.run("UPDATE customers SET status = 'blocked' WHERE nic = %s", OWNER["nic"])
     result = tools.change_card_status(SESSION, OWNER["card_number"], "active")
-    assert result["error"] == "status_not_allowed" and accounts[OWNER["nic"]]["status"] == "blocked"
+    assert result["error"] == "status_not_allowed" and accounts(OWNER)["status"] == "blocked"
     assert tools.change_card_status(SESSION, OWNER["card_number"], "vip")["error"] == "status_not_allowed"
 
 
@@ -77,12 +83,12 @@ def test_agent_cannot_reactivate_cards(verified, accounts):
 ])
 def test_contact_updates_are_limited(verified, accounts, update):
     assert tools.update_customer_data(SESSION, OWNER["nic"], update)["error"] == "field_not_allowed"
-    assert accounts[OWNER["nic"]]["phone_number"] == OWNER["phone_number"]
+    assert accounts(OWNER)["phone_number"] == OWNER["phone_number"]
 
 
 def test_contact_update(verified, accounts):
     result = tools.update_customer_data(SESSION, OWNER["nic"], {"email": "new@example.com"})
-    assert result["success"] and accounts[OWNER["nic"]]["email"] == "new@example.com"
+    assert result["success"] and accounts(OWNER)["email"] == "new@example.com"
 
 
 def test_reads_are_masked_and_limited(verified):
@@ -96,13 +102,13 @@ def test_path_like_ids_are_refused(verified):
     assert tools.read_card_status("../../x", OWNER["card_number"])["error"] == "invalid_session"
 
 
-def test_results_are_json_safe_and_audited(fake_db, verified):
+def test_results_are_json_safe_and_audited(database, verified):
     results = [tools.read_card_status(SESSION, OWNER["card_number"]),
                tools.change_card_status(SESSION, OWNER["card_number"], "frozen"),
                tools.verify_otp(SESSION, "0771234567", "123456")]
     for result in results:
         json.dumps(result)
-    audit = list(fake_db.data["audit_log"].values())
+    audit = database.all("SELECT session_id, tool, args, success, error FROM audit_log ORDER BY id")
     assert [entry["tool"] for entry in audit] == ["read_card_status", "change_card_status", "verify_otp"]
     stored = json.dumps(audit, default=str)
     assert "4111-0001" not in stored and "123456" not in stored and "0771234567" not in stored

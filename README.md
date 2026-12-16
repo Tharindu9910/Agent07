@@ -17,8 +17,9 @@ speech services.
 | `services/whatsapp` | WhatsApp Cloud API webhook, worker and sender |
 | `services/speech` | Speech-to-text and text-to-speech |
 | `services/agent` | The agent: tool-calling loop, guarded tools and model providers |
-| `libs/common` | Shared auth, HTTP, rate limits, OTP and outbound calls |
-| `scripts` | Packaging and staff account setup |
+| `libs/common` | Shared auth, HTTP, rate limits, OTP and outbound calls; `store/` is the data layer |
+| `db` | PostgreSQL roles, migrations and the local Docker images |
+| `scripts` | Packaging, migrations, cleanup, staff accounts and local demos |
 | `tests` | Test suite for every service |
 
 ## Message flow
@@ -32,9 +33,10 @@ widget -> issue-token -> send-message -> agent <-> model
 ```
 
 The agent asks the model what to do, runs the tools it asks for and repeats until
-it has an answer. It keeps the conversation in Firestore. See
-[docs/agent.md](docs/agent.md). The model is OpenAI's gpt-6-luna by default;
-Claude is also supported, and other providers plug in behind one small interface.
+it has an answer. It keeps the conversation in PostgreSQL (see
+[docs/database.md](docs/database.md) and [docs/agent.md](docs/agent.md)). The model
+is OpenAI's gpt-6-luna by default; Claude is also supported, and other providers
+plug in behind one small interface.
 
 ## Security
 
@@ -74,6 +76,19 @@ To embed the built widget in a page:
 <support-widget></support-widget>
 ```
 
+## Database
+
+All data is in PostgreSQL. For local work, with Docker running:
+
+```sh
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+docker compose up -d --build postgres   # 127.0.0.1:5432
+python scripts/migrate.py
+```
+
+Details, roles and the production checklist are in [docs/database.md](docs/database.md).
+
 ## Run the backend
 
 Services share `libs/common`. `scripts/package.sh` builds one self-contained
@@ -95,14 +110,43 @@ cd build/agent && pip install -r requirements.txt
 functions-framework --target=agent_chat --port 9000
 ```
 
-Google Cloud credentials with Firestore access are needed for the functions.
-The tests use a scripted model, so they need no API key and cost nothing.
-Create the first staff account with `python scripts/create_staff.py you@example.com --role admin`.
+The functions need `DATABASE_URL`. Calls between services still use Google ID
+tokens, and the WhatsApp queue still uses Cloud Tasks.
+Create the first staff account with `python scripts/create_staff.py you@example.com --role admin`
+(it reads `DATABASE_URL` too).
+
+## Try the agent without Google Cloud
+
+`scripts/local_agent.py` runs the agent in the terminal against the local
+database, with in-process OTP services (the passcode is printed instead of sent).
+Set up the database first, as above:
+
+```sh
+python scripts/local_agent.py                 # scripted model: no key, no cost
+OPENAI_API_KEY=... python scripts/local_agent.py --llm   # the real model
+```
+
+To use the widget against it, `scripts/local_backend.py` serves issue-token,
+refresh-token and send-message on port 8081 and the realtime socket on 8080,
+with the same setup:
+
+```sh
+python scripts/local_backend.py               # add --llm for the real model
+# in another terminal
+cd apps/widget && npm ci && npm run dev       # needs VITE_API_BASE and VITE_WS_BASE (see .env.example)
+```
+
+The backend allows the origin `http://localhost:5173`. If Vite picks another
+port, start the backend with `ALLOWED_ORIGINS=http://localhost:<port>`.
 
 ## Tests
 
+The tests run against a real PostgreSQL: a separate `neoji_test` database that
+they empty between tests. The model is scripted, so they need no API key.
+
 ```sh
 pip install -r requirements-dev.txt
+docker compose up -d --build postgres
 pytest
 ```
 

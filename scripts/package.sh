@@ -30,3 +30,10 @@ while IFS= read -r req; do
 done < <(find "$root/services" -name requirements.txt | sort)
 
 bundle "$root/apps/realtime" realtime
+
+# The database migration, run once per deploy before the services start.
+mkdir -p "$out/db-migrate/scripts"
+cp -R "$root/db" "$out/db-migrate/db"
+cp "$root/scripts/migrate.py" "$root/scripts/db_maintenance.py" "$out/db-migrate/scripts/"
+grep '^psycopg\[' "$root/libs/common/requirements.txt" > "$out/db-migrate/requirements.txt"
+echo "built db-migrate"

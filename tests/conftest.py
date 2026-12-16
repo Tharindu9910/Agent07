@@ -1,4 +1,7 @@
-"""Shared test setup: settings, fake Firestore, fake HTTP and token factories."""
+"""Shared test setup: settings, a real PostgreSQL test database, fake HTTP and token factories.
+
+The tests need the database from docker-compose.yml:  docker compose up -d --build postgres
+"""
 import importlib.util
 import os
 import sys
@@ -8,18 +11,28 @@ from pathlib import Path
 
 import flask
 import jwt
+import psycopg
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from psycopg.conninfo import conninfo_to_dict
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "libs"))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "services" / "agent"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 ORIGIN = "https://shop.example"
 AUDIENCE = "https://service.example"
 AGENT_SA = "agent@project.iam.gserviceaccount.com"
 TASKS_SA = "tasks@project.iam.gserviceaccount.com"
+
+# The app role, as the services use it (point at port 6432 to test through PgBouncer),
+# and the schema owner for setup. Every table in this database is emptied between tests.
+DATABASE_URL = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://neoji_app:neoji_app_local@127.0.0.1:5432/neoji_test")
+OWNER_URL = os.environ.get(
+    "TEST_MIGRATIONS_DATABASE_URL", "postgresql://neoji_owner:neoji_owner_local@127.0.0.1:5432/neoji_test")
 
 os.environ.update({
     "JWT_SECRET": "w" * 40,
@@ -49,19 +62,39 @@ os.environ.update({
     "REGION": "test-region",
     "QUEUE_NAME": "test-queue",
     "DEEPGRAM_API_KEY": "dg-key",
+    # Overrides any DATABASE_URL in the shell, so tests never touch development data.
+    "DATABASE_URL": DATABASE_URL,
+    "DB_POOL_MAX": "20",
 })
 
-from common import auth, db, outbound  # noqa: E402
-from fakes import FakeFirestore, FakeHttp  # noqa: E402
+from common import auth, outbound  # noqa: E402
+from common.store import pool  # noqa: E402
+from database import Database  # noqa: E402
+from fakes import FakeHttp  # noqa: E402
+from migrate import migrate  # noqa: E402
 
 _GOOGLE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
+@pytest.fixture(scope="session")
+def _database():
+    for url in (DATABASE_URL, OWNER_URL):
+        if not conninfo_to_dict(url).get("dbname", "").endswith("_test"):
+            pytest.exit("Refusing to run: the test database name must end in _test", returncode=1)
+    try:
+        migrate(OWNER_URL)
+        direct = Database(OWNER_URL)
+    except psycopg.OperationalError as err:
+        pytest.exit(f"The tests need PostgreSQL: docker compose up -d --build postgres\n{err}", returncode=1)
+    yield direct
+    pool.close()
+    direct.close()
+
+
 @pytest.fixture(autouse=True)
-def fake_db(monkeypatch):
-    fake = FakeFirestore()
-    monkeypatch.setattr(db, "client", lambda: fake)
-    return fake
+def database(_database):
+    _database.empty()
+    return _database
 
 
 @pytest.fixture(autouse=True)

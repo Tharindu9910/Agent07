@@ -4,16 +4,17 @@ When the agent passes a session_id, a correct code also marks that chat session
 as verified for this phone number. Agent tools that change data require it
 (see services/agent/tools.py).
 """
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import functions_framework
 from pydantic import Field
 
-from common import db, otp, phone
+from common import otp, phone
 from common.auth import require_staff_or_service
 from common.errors import Forbidden
 from common.http import Reply, endpoint, parse_body
 from common.models import SESSION_PATTERN, Strict
+from common.store import sessions
 
 VERIFIED_SESSION_TTL = 15 * 60
 
@@ -36,9 +37,5 @@ def validate_otp(req):
 
     now = datetime.now(timezone.utc)
     if body.session_id:
-        db.client().collection("verified_sessions").document(body.session_id).set({
-            "phone_number": number,
-            "verified_at": now,
-            "expires_at": now + timedelta(seconds=VERIFIED_SESSION_TTL),
-        })
+        sessions.verify(body.session_id, number, VERIFIED_SESSION_TTL)
     return Reply(message="OTP validated", data={"verified_at": now.isoformat()})

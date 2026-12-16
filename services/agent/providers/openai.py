@@ -35,7 +35,7 @@ class OpenAIModel:
                        "parameters": t.schema, "strict": False} for t in tools],
             "reasoning": {"effort": self.effort},
             "max_output_tokens": MAX_OUTPUT_TOKENS,
-            # Conversations hold customer data and are kept in Firestore, so OpenAI keeps nothing.
+            # Conversations hold customer data and are kept in our own database, so OpenAI keeps nothing.
             "store": False,
         }
         try:

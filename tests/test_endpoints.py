@@ -18,8 +18,8 @@ CUSTOMER = {"nic": "200012345678", "phone_number": "0771234567", "card_number": 
 
 
 @pytest.fixture
-def customer(fake_db):
-    fake_db.data.setdefault("customers", {})[CUSTOMER["nic"]] = dict(CUSTOMER, secret_note="internal")
+def customer(database):
+    database.add("customers", **CUSTOMER, created_by="internal-note")
     return CUSTOMER
 
 
@@ -144,10 +144,9 @@ def test_refresh_token():
 # ---- staff sign-in ----
 
 @pytest.fixture
-def staff_account(fake_db):
-    fake_db.data["staff"] = {"agent@example.com": {
-        "role": "agent", "password_hash": PasswordHasher().hash("correct horse battery"), "disabled": False}}
-    return fake_db.data["staff"]["agent@example.com"]
+def staff_account(database):
+    database.add("staff", email="agent@example.com", role="agent",
+                 password_hash=PasswordHasher().hash("correct horse battery"))
 
 
 def login(email, password):
@@ -176,8 +175,8 @@ def test_staff_login_lockout(staff_account):
     assert login("agent@example.com", "correct horse battery").status_code == 401
 
 
-def test_disabled_staff_cannot_sign_in(staff_account):
-    staff_account["disabled"] = True
+def test_disabled_staff_cannot_sign_in(database, staff_account):
+    database.run("UPDATE staff SET disabled = true")
     assert login("agent@example.com", "correct horse battery").status_code == 401
 
 
@@ -194,27 +193,28 @@ def test_customer_writes_refuse_unknown_fields(customer):
     assert call(edit, json={"name": "x"}, headers=agent, query={"nic": "../otps/x"}).status_code == 400
 
 
-def test_customer_add_never_overwrites(customer, fake_db):
+def test_customer_add_never_overwrites(customer, database):
     add = load_service("customers/add").add_customer_data
     response = call(add, json={"nic": CUSTOMER["nic"], "phone_number": "0770000000"}, headers=bearer(staff_token()))
     assert response.status_code == 409
-    assert fake_db.data["customers"][CUSTOMER["nic"]]["phone_number"] == CUSTOMER["phone_number"]
+    assert database.one("SELECT phone_number FROM customers")["phone_number"] == CUSTOMER["phone_number"]
 
 
-def test_admin_edit_normalizes_and_limits_status(customer, fake_db):
+def test_admin_edit_normalizes_and_limits_status(customer, database):
     edit = load_service("customers/admin-edit").admin_edit_customer_data
     admin = bearer(staff_token("admin"))
     query = {"nic": CUSTOMER["nic"]}
     assert call(edit, json={"status": " Blocked "}, headers=admin, query=query).status_code == 200
-    assert fake_db.data["customers"][CUSTOMER["nic"]]["status"] == "blocked"
+    assert database.one("SELECT status FROM customers")["status"] == "blocked"
     assert call(edit, json={"status": "vip"}, headers=admin, query=query).status_code == 400
 
 
 def test_customer_reads_hide_unlisted_fields(customer):
     listing = call(load_service("customers/read").read_customer_data, json={}, headers=bearer(staff_token("agent")))
-    assert "secret_note" not in json.dumps(listing.get_json())
+    body = json.dumps(listing.get_json())
+    assert CUSTOMER["nic"] in body and "created_by" not in body and "internal-note" not in body
     single = load_service("customers/admin-read").admin_read_customer_data
-    assert call(single, json={"nic": CUSTOMER["nic"], "fields": ["secret_note"]},
+    assert call(single, json={"nic": CUSTOMER["nic"], "fields": ["created_by"]},
                 headers=bearer(staff_token())).status_code == 400
     assert call(single, json={"nic": "199900000000"}, headers=bearer(staff_token())).status_code == 404
 
@@ -226,7 +226,7 @@ def test_delete_missing_customer():
 
 # ---- OTP ----
 
-def test_otp_flow_binds_session_for_service(http, fake_db):
+def test_otp_flow_binds_session_for_service(http, database):
     http.route("https://sms-sender.example", body={"success": True})
     send = load_service("otp/send").send_otp
     validate = load_service("otp/validate").validate_otp
@@ -238,10 +238,11 @@ def test_otp_flow_binds_session_for_service(http, fake_db):
     wrong = "000000" if code != "000000" else "111111"
     assert call(validate, json={"phone_number": "0771234567", "otp": wrong, "session_id": "chat-1"},
                 headers=agent).status_code == 400
-    assert "chat-1" not in fake_db.data.get("verified_sessions", {})
+    assert not database.all("SELECT 1 FROM verified_sessions")
     assert call(validate, json={"phone_number": "0771234567", "otp": code, "session_id": "chat-1"},
                 headers=agent).status_code == 200
-    assert fake_db.data["verified_sessions"]["chat-1"]["phone_number"] == "94771234567"
+    proof = database.one("SELECT phone_number FROM verified_sessions WHERE session_id = %s", "chat-1")
+    assert proof["phone_number"] == "94771234567"
     assert call(validate, json={"phone_number": "0771234567", "otp": code}, headers=agent).status_code == 400
 
 

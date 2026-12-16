@@ -21,17 +21,16 @@ talk its way past them:
 import functools
 import inspect
 import re
-import uuid
-from datetime import datetime, timezone
 
 from pydantic import ValidationError
 
-from common import db, outbound, phone
+from common import outbound, phone
 from common.config import env
 from common.customers import update_customer
 from common.errors import BadRequest, HttpError
 from common.logs import get_logger, mask
 from common.models import NIC_PATTERN, READABLE_FIELDS, SESSION_PATTERN, CustomerContact
+from common.store import audit, customers, sessions
 
 log = get_logger("agent-tools")
 
@@ -48,10 +47,7 @@ class ToolDenied(Exception):
 
 def _audit(session_id: str, tool: str, args: dict, result: dict) -> None:
     safe_args = {k: ("***" if k == "otp" else mask(v)) if k in SENSITIVE_ARGS else v for k, v in args.items()}
-    db.client().collection("audit_log").document(uuid.uuid4().hex).set({
-        "at": datetime.now(timezone.utc), "session_id": session_id, "tool": tool, "args": safe_args,
-        "success": result.get("success"), "error": result.get("error"),
-    })
+    audit.write(session_id, tool, safe_args, result.get("success"), result.get("error"))
 
 
 def tool(fn):
@@ -84,12 +80,11 @@ def tool(fn):
 # ---- guards ----
 
 def _verified_phone(session_id: str) -> str:
-    proof = db.client().collection("verified_sessions").document(session_id).get()
-    record = proof.to_dict() if proof.exists else None
-    if not record or not record.get("expires_at") or record["expires_at"] < datetime.now(timezone.utc):
+    verified = sessions.verified_phone(session_id)
+    if not verified:
         raise ToolDenied("verification_required",
                          "Ask the customer for their phone number and verify it with a one-time passcode first.")
-    return record["phone_number"]
+    return verified
 
 
 def _require_owner(session_id: str, customer: dict) -> None:
@@ -102,24 +97,20 @@ def _require_owner(session_id: str, customer: dict) -> None:
         raise ToolDenied("not_owner", "The verified phone number does not match this account.")
 
 
-def _customer_by(field: str, value: str):
-    if field == "nic":
-        if not re.fullmatch(NIC_PATTERN, value):
-            return None
-        snapshot = db.client().collection("customers").document(value).get()
-        return snapshot if snapshot.exists else None
-    matches = list(db.client().collection("customers").where(field, "==", value).limit(1).stream())
-    return matches[0] if matches else None
+def _customer_by(field: str, value: str) -> dict | None:
+    if field == "card_number":
+        return customers.get_by_card(value)
+    return customers.get(value) if re.fullmatch(NIC_PATTERN, value) else None
 
 
-def _owned_customer(session_id: str, field: str, value: str):
-    snapshot = _customer_by(field, value) if value else None
-    if snapshot is None:
+def _owned_customer(session_id: str, field: str, value: str) -> dict:
+    record = _customer_by(field, value) if value else None
+    if record is None:
         # Same answer as a mismatch, so the tool cannot be used to probe which accounts exist.
         _verified_phone(session_id)
         raise ToolDenied("not_owner", "The verified phone number does not match this account.")
-    _require_owner(session_id, snapshot.to_dict())
-    return snapshot
+    _require_owner(session_id, record)
+    return record
 
 
 def _masked(record: dict, fields) -> dict:
@@ -152,7 +143,7 @@ def verify_otp(session_id: str, phone_number: str, otp: str) -> dict:
 
 @tool
 def read_card_status(session_id: str, card_id: str) -> dict:
-    record = _owned_customer(session_id, "card_number", card_id).to_dict()
+    record = _owned_customer(session_id, "card_number", card_id)
     return {"status": record.get("status"), "message": "Card status retrieved."}
 
 
@@ -161,8 +152,8 @@ def change_card_status(session_id: str, card_id: str, status: str) -> dict:
     status = str(status).strip().lower()
     if status not in AGENT_CARD_STATUSES:
         raise ToolDenied("status_not_allowed", "I can only block a card or report it lost. A staff member can reactivate it.")
-    snapshot = _owned_customer(session_id, "card_number", card_id)
-    update_customer(snapshot.id, {"status": status}, actor=f"agent:{session_id}")
+    record = _owned_customer(session_id, "card_number", card_id)
+    update_customer(record["nic"], {"status": status}, actor=f"agent:{session_id}")
     return {"status": status, "message": "Card status updated."}
 
 
@@ -172,7 +163,7 @@ def read_customer_data(session_id: str, nic: str, fields: list | None = None) ->
     unknown = [name for name in wanted if name not in READABLE_FIELDS]
     if unknown:
         raise ToolDenied("field_not_allowed", f"These fields cannot be read: {', '.join(map(str, unknown))}.")
-    record = _owned_customer(session_id, "nic", str(nic)).to_dict()
+    record = _owned_customer(session_id, "nic", str(nic))
     return {"data": _masked(record, wanted), "message": "Customer data retrieved."}
 
 
@@ -182,6 +173,6 @@ def update_customer_data(session_id: str, nic: str, update_data: dict) -> dict:
         changes = CustomerContact.model_validate(update_data or {}).model_dump(exclude_none=True)
     except ValidationError:
         raise ToolDenied("field_not_allowed", "Only name, email and address can be changed here.")
-    snapshot = _owned_customer(session_id, "nic", str(nic))
-    update_customer(snapshot.id, changes, actor=f"agent:{session_id}")
+    record = _owned_customer(session_id, "nic", str(nic))
+    update_customer(record["nic"], changes, actor=f"agent:{session_id}")
     return {"data": {"updated_fields": sorted(changes)}, "message": "Customer details updated."}

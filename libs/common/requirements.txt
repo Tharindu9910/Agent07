@@ -1,6 +1,7 @@
 functions-framework==3.10.3
 google-auth==2.63.7
-google-cloud-firestore==2.34.3
+psycopg-pool==3.3.4
+psycopg[binary]==3.3.10
 PyJWT[crypto]==2.15.1
 pydantic==2.14.4
 requests==2.34.2

@@ -11,6 +11,17 @@ permissions:
 jobs:
   python:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          # A throwaway database for this job only; the role passwords below match tests/conftest.py.
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 2s --health-timeout 3s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,6 +30,12 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
+      - name: Database roles
+        run: psql -h 127.0.0.1 -U postgres -f db/init/00_roles.sql
+        env:
+          PGPASSWORD: ci-only
+          NEOJI_OWNER_PASSWORD: neoji_owner_local
+          NEOJI_APP_PASSWORD: neoji_app_local
       - name: Tests
         run: pytest
       - name: Static security analysis

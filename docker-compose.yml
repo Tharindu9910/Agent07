@@ -1,0 +1,62 @@
+# Local PostgreSQL for development and tests. Passwords here are local defaults only:
+# the ports are bound to 127.0.0.1. Production supplies its own through the environment.
+#
+#   docker compose up -d postgres                  # the database, on 127.0.0.1:5432
+#   docker compose --profile pooler up -d --build  # plus PgBouncer, on 127.0.0.1:6432
+name: neoji
+
+services:
+  postgres:
+    build:
+      context: ./db
+      dockerfile: postgres.Dockerfile
+    image: neoji-postgres:local
+    container_name: neoji-postgres
+    environment:
+      POSTGRES_PASSWORD: ${NEOJI_SUPERUSER_PASSWORD:-neoji_superuser_local}
+      NEOJI_OWNER_PASSWORD: ${NEOJI_OWNER_PASSWORD:-neoji_owner_local}
+      NEOJI_APP_PASSWORD: ${NEOJI_APP_PASSWORD:-neoji_app_local}
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - log_min_duration_statement=250ms
+      # Never write bind values (phone numbers, NICs, hashes) into the server log.
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+      # Error DETAIL lines quote row values (a duplicate NIC, a failing row); leave them out.
+      - -c
+      - log_error_verbosity=terse
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the temporary server that runs the init scripts listens on a socket only.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "neoji"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  pgbouncer:
+    profiles: [pooler]
+    build: ./db/pgbouncer
+    image: neoji-pgbouncer:local
+    container_name: neoji-pgbouncer
+    environment:
+      NEOJI_OWNER_PASSWORD: ${NEOJI_OWNER_PASSWORD:-neoji_owner_local}
+      NEOJI_APP_PASSWORD: ${NEOJI_APP_PASSWORD:-neoji_app_local}
+    ports:
+      - "127.0.0.1:6432:6432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  data:
+    name: neoji_pgdata

@@ -2,10 +2,10 @@
 import functions_framework
 from pydantic import Field
 
-from common import db
 from common.auth import require_staff
 from common.http import Reply, endpoint, parse_body
 from common.models import NIC_PATTERN, READABLE_FIELDS, Strict
+from common.store import customers
 
 
 class Page(Strict):
@@ -18,9 +18,6 @@ class Page(Strict):
 def read_customer_data(req):
     require_staff(req, roles=("agent", "admin"))
     page = parse_body(req, Page, allow_empty=True)
-    query = db.client().collection("customers").order_by("nic")
-    if page.after:
-        query = query.start_after({"nic": page.after})
-    rows = [doc.to_dict() for doc in query.limit(page.limit).stream()]
-    customers = [{k: v for k, v in row.items() if k in READABLE_FIELDS} for row in rows]
-    return Reply(data=customers, message="Customers retrieved")
+    rows = customers.list_page(page.after, page.limit)
+    records = [{k: v for k, v in row.items() if k in READABLE_FIELDS} for row in rows]
+    return Reply(data=records, message="Customers retrieved")

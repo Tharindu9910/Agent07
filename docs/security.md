@@ -47,7 +47,7 @@ service account.
 Agent tools (`services/agent/tools.py`) enforce these rules in code, so a
 manipulated model cannot get past them:
 
-1. Reading or changing an account needs `verified_sessions/{session_id}`,
+1. Reading or changing an account needs a row in `verified_sessions` for the chat,
    which only `otp/validate` writes after a correct passcode, for the phone
    number on that account. It expires after 15 minutes.
 2. The session ID comes from the agent loop, not from the model. No tool schema
@@ -68,9 +68,20 @@ endpoints directly, or it could skip these checks.
 ## OTP
 
 Six digits from `secrets`, stored only as an HMAC (keyed with `OTP_HASH_KEY`),
-under a hashed document ID. A code expires after 2 minutes, allows 3 attempts
-and is deleted once used. Attempts are counted with an atomic increment, so
-parallel guesses cannot get more than 3 tries.
+under a hashed row ID. A code expires after 2 minutes, allows 3 attempts
+and is deleted once used. Each guess locks the row while it is counted, so parallel
+guesses cannot get more than 3 tries and a code works only once.
+
+## Database
+
+PostgreSQL, described in [database.md](database.md). Services connect as
+`neoji_app`, which cannot change the schema, can only append to `audit_log` and
+cannot read or alter `customer_history`. Every query passes values as bind
+parameters. Statement, lock and idle-transaction timeouts limit what one bad
+request can hold up. `scripts/db_maintenance.py` deletes expired rows.
+
+All services share one database role, so a compromised service can read every
+table that role can. Separate roles per service would narrow that.
 
 ## Secrets
 
@@ -82,6 +93,8 @@ Give each service only the secrets it needs.
 | `JWT_SECRET` | issue-token, refresh-token, send-message, text-to-speech, realtime, speech-to-text | at least 32 random bytes |
 | `STAFF_JWT_SECRET` | staff-login, customers/*, otp/send, otp/validate, whatsapp/send | at least 64 random bytes |
 | `OTP_HASH_KEY` | otp/send, otp/validate | at least 32 random bytes |
+| `DATABASE_URL` | every service that reads or writes data, including rate limits | the `neoji_app` password; `sslmode=verify-full` off the host |
+| `MIGRATIONS_DATABASE_URL` | the migration and maintenance jobs only | the schema owner's password |
 | `OTP_USER`, `OTP_PASSWORD` | otp/send-sms | SMS provider |
 | `WHATSAPP_ACCESS_TOKEN` | whatsapp/receive, middleware, send | |
 | `WHATSAPP_APP_SECRET` | whatsapp/receive | Meta app secret |
@@ -109,17 +122,14 @@ tokens for the target's base URL, so the two values match.
 whatsapp/receive needs `roles/cloudtasks.enqueuer` on the queue and
 `roles/iam.serviceAccountUser` on `TASKS_INVOKER_SA`.
 
-Firestore: grant `roles/datastore.user` only to the services that use it, and
-add TTL policies on `expires_at` for `rate_limits`, `otps`,
-`verified_sessions`, `conversations`, `conversation_messages` and
-`conversation_locks` so old entries are deleted.
-
 ## Deployment checklist
 
 - `ALLOWED_ORIGINS`: the exact sites that embed the widget, plus the staff console. Never `*`.
 - Run the realtime server as a single instance until connections move to a shared pub/sub.
 - Put Cloud Armor or API Gateway in front of the public endpoints for per-IP limits at the edge.
 - Set `TRUSTED_PROXY_HOPS=1` if a load balancer sits in front of the functions.
+- Run `scripts/migrate.py` before the services, and `scripts/db_maintenance.py` on a schedule.
+- Work through "Before production" in [database.md](database.md).
 - Create the first admin with `scripts/create_staff.py`.
 
 ## Known limits
@@ -132,4 +142,6 @@ add TTL policies on `expires_at` for `rate_limits`, `otps`,
   model provider.
 - The agent has no cost ceiling of its own; the limits are the per-message
   caps and the callers' rate limits.
-- Rate-limit counters cost one Firestore write and one read per request.
+- Rate-limit counters cost one database write per request.
+- `customer_history` keeps earlier personal data with no retention limit yet.
+- Customer columns are not encrypted inside the database.
