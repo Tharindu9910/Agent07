@@ -16,7 +16,7 @@ speech services.
 | `services/customers` | Customer record functions |
 | `services/otp` | One-time passcode send and verify |
 | `services/whatsapp` | WhatsApp Cloud API webhook and sender |
-| `services/speech` | Speech-to-text and text-to-speech |
+| `services/speech` | Speech-to-text and text-to-speech (Deepgram), optional |
 | `services/agent` | The agent: tool-calling loop, guarded tools and model providers |
 | `libs/common` | Shared auth, HTTP, rate limits, OTP and outbound calls; `store/` is the data layer |
 | `db` | PostgreSQL roles, migrations and the local Docker images |
@@ -131,8 +131,8 @@ OPENAI_API_KEY=... python scripts/local_agent.py --llm   # the real model
 ```
 
 To use the widget against it, `scripts/local_backend.py` serves issue-token,
-refresh-token and send-message on port 8081 and the realtime socket on 8080,
-with the same setup:
+refresh-token, send-message and text-to-speech on port 8081, and the realtime
+and speech-to-text sockets on 8080, with the same setup:
 
 ```sh
 python scripts/local_backend.py               # add --llm for the real model
@@ -140,8 +140,31 @@ python scripts/local_backend.py               # add --llm for the real model
 cd apps/widget && npm ci && npm run dev       # needs VITE_API_BASE and VITE_WS_BASE (see .env.example)
 ```
 
-The backend allows the origin `http://localhost:5173`. If Vite picks another
-port, start the backend with `ALLOWED_ORIGINS=http://localhost:<port>`.
+Both local scripts read the model, voice and WhatsApp keys from `.env`
+(`OPENAI_API_KEY`, `DEEPGRAM_API_KEY`, `WHATSAPP_*`); values still saying
+`change-me` count as unset. The backend allows the origin
+`http://localhost:5173`. If Vite picks another port, start the backend with
+`ALLOWED_ORIGINS=http://localhost:<port>`.
+
+### Voice (Deepgram)
+
+The widget gets a microphone button and a read-aloud button on each reply when
+built with `VITE_VOICE=on`. Spoken words go into the message box for the
+customer to check before sending. Audio goes through the backend, so the
+Deepgram key never reaches the browser. Without `DEEPGRAM_API_KEY` both speech
+services answer "voice is not available" and the rest of the chat is unaffected.
+To turn it on: set `DEEPGRAM_API_KEY` in `.env`, `VITE_VOICE=on` in
+`apps/widget/.env`, and restart both.
+
+### WhatsApp
+
+`python scripts/local_backend.py --llm --whatsapp` also serves Meta's webhook at
+`http://localhost:8081/whatsapp` and runs the WhatsApp worker. It needs the
+`WHATSAPP_*` settings from a Meta app, and Meta must reach the webhook over
+public HTTPS, so put a tunnel or a reverse proxy with a certificate in front of
+port 8081 and register `https://<that host>/whatsapp` with
+`WHATSAPP_VERIFY_TOKEN` in the Meta app. In production run `whatsapp/receive`
+and `apps/whatsapp-worker` as described in [docs/database.md](docs/database.md).
 
 ## Tests
 

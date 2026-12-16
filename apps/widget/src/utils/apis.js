@@ -10,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-async function post(path, body, token) {
+async function request(path, body, token) {
   let response;
   try {
     response = await fetch(`${API_BASE}/${path}`, {
@@ -34,8 +34,10 @@ async function post(path, body, token) {
   if (!response.ok) {
     throw new ApiError(`Request failed (${response.status})`, response.status);
   }
-  return response.json();
+  return response;
 }
+
+const post = async (path, body, token) => (await request(path, body, token)).json();
 
 // Errors propagate deliberately. Swallowing them here is what left the caller
 // reading `.access_token` off undefined, and the typing indicator spinning
@@ -48,3 +50,7 @@ export const refreshWidgetToken = (token) =>
 
 export const sendMessage = (message, token) =>
   post('send-message', { message }, token);
+
+// MP3 of a reply, for reading it aloud. 503 until the backend has a Deepgram key.
+export const textToSpeech = async (message, token) =>
+  (await request('text-to-speech', { message }, token)).blob();

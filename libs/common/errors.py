@@ -52,3 +52,8 @@ class TooManyRequests(HttpError):
 class UpstreamError(HttpError):
     status = 502
     default_message = "A dependent service failed. Try again later."
+
+
+class ServiceUnavailable(HttpError):
+    status = 503
+    default_message = "This feature is not available right now."

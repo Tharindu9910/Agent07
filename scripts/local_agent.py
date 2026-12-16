@@ -3,6 +3,9 @@
     python scripts/local_agent.py          # scripted model: no API key, no cost
     python scripts/local_agent.py --llm    # the real model (OPENAI_API_KEY, billed per use)
 
+The model, voice and WhatsApp settings and keys are read from .env (see
+SETTINGS_FROM_ENV_FILE); a variable already set in the shell wins.
+
 What is real: the agent loop, the tool catalog and argument checks, the tools and
 their guardrails, conversation history, OTP hashing and expiry, and PostgreSQL.
 Start it first, once:
@@ -30,6 +33,29 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "libs"), str(ROOT / "services" / "agent"), str(ROOT / "tests")]
+
+SETTINGS_FROM_ENV_FILE = (
+    "AGENT_PROVIDER", "AGENT_MODEL", "AGENT_EFFORT", "AGENT_FALLBACK", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
+    "DEEPGRAM_API_KEY", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN",
+    "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_BUSINESS_NUMBER",
+)
+
+
+def load_env_file(path: Path = ROOT / ".env") -> None:
+    """Only the settings above, so the demo's own local URLs and keys stay as they are.
+
+    A value still containing "change-me" (from .env.example) counts as unset.
+    """
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        name, sep, value = line.partition("=")
+        name, value = name.strip(), value.strip().strip("'\"")
+        if sep and name in SETTINGS_FROM_ENV_FILE and value and "change-me" not in value:
+            os.environ.setdefault(name, value)
+
+
+load_env_file()
 
 os.environ.setdefault("OTP_HASH_KEY", "local-only-otp-hash-key-not-a-secret")
 os.environ.setdefault("OTP_SEND_URL", "local://otp-send")

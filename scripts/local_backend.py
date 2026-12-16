@@ -1,14 +1,21 @@
 """The widget's backend in one process, without any cloud account.
 
-    python scripts/local_backend.py          # scripted model: no API key, no cost
-    python scripts/local_backend.py --llm    # the real model (OPENAI_API_KEY, billed per use)
+    python scripts/local_backend.py               # scripted model: no API key, no cost
+    python scripts/local_backend.py --llm         # the real model (OPENAI_API_KEY, billed per use)
+    python scripts/local_backend.py --whatsapp    # also answer WhatsApp messages
 
 Then start the widget (apps/widget: npm run dev) with
-VITE_API_BASE=http://localhost:8081 and VITE_WS_BASE=ws://localhost:8080.
+VITE_API_BASE=http://localhost:8081 and VITE_WS_BASE=ws://localhost:8080
+(and VITE_VOICE=on for the microphone and read-aloud buttons).
 
 Serves, on the real handlers:
-- http://localhost:8081/issue-token, /refresh-token and /send-message
-- ws://localhost:8080/ws, the realtime server
+- http://localhost:8081/issue-token, /refresh-token, /send-message and /text-to-speech
+- ws://localhost:8080/ws, the realtime server, and ws://localhost:8080/listen, speech-to-text
+- with --whatsapp, http://localhost:8081/whatsapp (Meta's webhook) and the WhatsApp worker
+
+Keys come from .env (see local_agent.py). Voice answers "not available" until
+DEEPGRAM_API_KEY is set. --whatsapp needs the WHATSAPP_ settings and a public
+HTTPS address for the webhook that forwards to port 8081.
 
 It uses PostgreSQL, as in local_agent.py (start and migrate it first). Faked:
 the OTP services run in-process and print the code here, and service-to-service
@@ -23,6 +30,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "apps" / "realtime"))
+sys.path.insert(0, str(ROOT / "apps" / "whatsapp-worker"))
 
 os.environ.setdefault("JWT_SECRET", "local-only-widget-token-key-not-a-secret")
 os.environ.setdefault("ALLOWED_ORIGINS", "http://localhost:5173")
@@ -92,9 +100,30 @@ for path, service, function in [
     ("issue-token", "auth/issue-token", "issue_widget_token"),
     ("refresh-token", "auth/refresh-token", "refresh_widget_token"),
     ("send-message", "messaging/send-message", "send_message"),
+    ("text-to-speech", "speech/text-to-speech", "get_message"),
 ]:
     handler = load_handler(service, function)
     api.add_url_rule(f"/{path}", path, lambda handler=handler: handler(flask.request), methods=["POST", "OPTIONS"])
+
+ws_server.app.add_api_websocket_route("/listen", load_handler("speech/speech-to-text", "listen"))
+
+WHATSAPP_SETTINGS = ("WHATSAPP_ACCESS_TOKEN", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN",
+                     "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_BUSINESS_NUMBER")
+
+
+def start_whatsapp() -> threading.Event:
+    """Serve Meta's webhook and run the worker in this process. Returns the worker's stop switch."""
+    missing = [name for name in WHATSAPP_SETTINGS if not os.environ.get(name)]
+    if missing:
+        raise SystemExit(f"--whatsapp needs these in .env: {', '.join(missing)}")
+    import worker  # apps/whatsapp-worker; its agent calls go through local_call
+
+    receive = load_handler("whatsapp/receive", "receive_whatsapp_msg")
+    api.add_url_rule("/whatsapp", "whatsapp", lambda: receive(flask.request), methods=["GET", "POST"])
+    stop, wake = threading.Event(), threading.Event()
+    threading.Thread(target=worker.run, args=(stop, wake, 2), daemon=True).start()
+    threading.Thread(target=worker.listen, args=(stop, wake), daemon=True).start()
+    return stop
 
 
 async def serve() -> None:
@@ -109,13 +138,16 @@ def main():
     except ConfigError as err:
         raise SystemExit(str(err))
     local_agent.prepare_database()
+    whatsapp = start_whatsapp() if "--whatsapp" in sys.argv[1:] else None
     http = make_server("127.0.0.1", API_PORT, api, threaded=True)
     threading.Thread(target=http.serve_forever, daemon=True).start()
 
     customer = local_agent.CUSTOMER
     print(f"Local backend, model {state['model'].name}")
     print(f"  API       http://localhost:{API_PORT}  (issue-token, refresh-token, send-message)")
-    print(f"  Realtime  ws://localhost:{WS_PORT}/ws")
+    print(f"  Realtime  ws://localhost:{WS_PORT}/ws, speech-to-text ws://localhost:{WS_PORT}/listen")
+    print(f"  Voice     {'on (Deepgram)' if os.environ.get('DEEPGRAM_API_KEY') else 'off until DEEPGRAM_API_KEY is set'}")
+    print(f"  WhatsApp  {f'webhook http://localhost:{API_PORT}/whatsapp, worker running' if whatsapp else 'off (--whatsapp)'}")
     print(f"  Widget origin allowed: {os.environ['ALLOWED_ORIGINS']}")
     print(f"  Test customer: phone {customer['phone_number']}, card {customer['card_number']}, NIC {customer['nic']}")
     print("Passcodes are printed here. Ctrl+C stops.")
@@ -124,6 +156,8 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if whatsapp:
+            whatsapp.set()
         http.shutdown()
 
 

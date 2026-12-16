@@ -1,21 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { issueWidgetToken, refreshWidgetToken, sendMessage } from './utils/apis';
+import { issueWidgetToken, refreshWidgetToken, sendMessage, textToSpeech } from './utils/apis';
 import { createSession } from './utils/session';
 import { createChatSocket } from './utils/socket';
+import { VOICE_ENABLED, createDictation, speakableText } from './utils/voice';
 import { LAUNCHER_IMAGE } from './launcher-asset.js';
 
 import {
   ArrowUp,
   File,
   MapPin,
+  Mic,
   Minus,
   Plus,
   Sparkles,
+  Stop,
   Tag,
+  Volume,
   X,
 } from './icons.jsx';
 
 const WS_BASE = import.meta.env.VITE_WS_BASE;
+// Speech-to-text may run on its own host; locally it shares the realtime server.
+const SPEECH_WS_BASE = import.meta.env.VITE_SPEECH_WS_BASE || WS_BASE;
 
 // Below this the panel is a full-bleed sheet; above it, a floating card.
 // A phone has no room for a card with a margin on every side, and a desktop
@@ -28,6 +34,12 @@ const FINE_POINTER = '(pointer: fine)';
 
 const NEW_SESSION = 'Your session ended, so a new one has started.';
 const STILL_ANSWERING = 'Still answering your last message. Please send that again in a moment.';
+
+const VOICE_ERRORS = {
+  blocked: 'Microphone access is blocked. Allow it in your browser to speak your message.',
+  unavailable: "Voice isn't available right now. Please type your message.",
+  failed: 'Voice input stopped. Please try again or type your message.',
+};
 
 const WELCOME = `Hello! 👋
 
@@ -121,6 +133,10 @@ export default function App() {
   const inputRef = useRef(null);
   const launcherRef = useRef(null);
   const chatRef = useRef(null);
+  const dictationRef = useRef(null);
+  const playerRef = useRef(null);
+  const [dictation, setDictation] = useState('idle');
+  const [speaking, setSpeaking] = useState(null);
   // First paint jumps; everything after it glides, so the user can see that
   // the view moved rather than wondering what changed.
   const settled = useRef(false);
@@ -236,6 +252,18 @@ export default function App() {
     chatRef.current = { session, socket };
     socket.connect();
 
+    if (VOICE_ENABLED) {
+      dictationRef.current = createDictation({
+        url: `${SPEECH_WS_BASE}/listen`,
+        getToken: session.getToken,
+        onState: setDictation,
+        // Words land in the composer, not straight in the chat: the customer
+        // reads what was heard before it is sent.
+        onText: (text) => setMessage((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text)),
+        onError: (kind) => addMessage(VOICE_ERRORS[kind], 'system'),
+      });
+    }
+
     const onVisible = () => {
       if (document.visibilityState === 'visible') session.getToken().catch(() => {});
     };
@@ -243,6 +271,8 @@ export default function App() {
 
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+      dictationRef.current?.cancel();
+      playerRef.current?.stop();
       socket.stop();
       session.stop();
     };
@@ -280,6 +310,51 @@ export default function App() {
     },
     []
   );
+
+  const toggleDictation = () => {
+    const control = dictationRef.current;
+    if (!control) return;
+    if (dictation === 'idle') control.start();
+    else if (dictation === 'listening') control.stop();
+  };
+
+  // One reply plays at a time; pressing it again stops it.
+  const toggleSpeech = useCallback(async (msg) => {
+    const previous = playerRef.current;
+    previous?.stop();
+    if (previous?.msgId === msg.msgId) return;
+
+    const player = { msgId: msg.msgId };
+    const finish = () => {
+      if (playerRef.current !== player) return;
+      playerRef.current = null;
+      setSpeaking(null);
+    };
+    player.stop = finish;
+    playerRef.current = player;
+    setSpeaking(msg.msgId);
+
+    try {
+      const { session } = chatRef.current;
+      const audio = await session.withToken((token) => textToSpeech(speakableText(msg.text), token));
+      if (playerRef.current !== player) return; // stopped or replaced while loading
+      const url = URL.createObjectURL(audio);
+      const element = new Audio(url);
+      player.stop = () => {
+        element.pause();
+        URL.revokeObjectURL(url);
+        finish();
+      };
+      element.onended = player.stop;
+      element.onerror = player.stop;
+      await element.play();
+    } catch (err) {
+      if (playerRef.current !== player) return;
+      player.stop();
+      const text = err.status === 503 ? VOICE_ERRORS.unavailable : 'Could not read that message aloud.';
+      setMessageList((prev) => [...prev, { text, sender: 'system', msgId: prev.length + 1, at: Date.now() }]);
+    }
+  }, []);
 
   const handleKeyDown = (event) => {
     // Enter sends; Shift+Enter is a newline. A composer that cannot hold a
@@ -511,6 +586,18 @@ export default function App() {
                           </time>
                         )}
                       </div>
+                      {VOICE_ENABLED && (
+                        <button
+                          type="button"
+                          onClick={() => toggleSpeech(msg)}
+                          aria-label={speaking === msg.msgId ? 'Stop reading aloud' : 'Read aloud'}
+                          aria-pressed={speaking === msg.msgId}
+                          className={`mt-1 flex h-8 w-8 shrink-0 items-center justify-center self-end rounded-full transition hover:bg-[var(--sw-tint)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sw-accent)] ${
+                            speaking === msg.msgId ? 'text-[var(--sw-accent)]' : 'text-[var(--sw-faint)] hover:text-[var(--sw-ink-soft)]'
+                          }`}>
+                          {speaking === msg.msgId ? <Stop className="h-4 w-4" /> : <Volume className="h-4 w-4" />}
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -588,6 +675,28 @@ export default function App() {
                    whole host page the moment the field is focused. */
                 className="sw-scroll max-h-[120px] min-w-0 flex-1 resize-none self-center bg-transparent py-2 text-[16px] leading-[1.5] text-[var(--sw-ink)] outline-none placeholder:text-[var(--sw-muted)] sm:text-[15px]"
               />
+
+              {VOICE_ENABLED && (
+                <button
+                  type="button"
+                  onClick={toggleDictation}
+                  disabled={dictation === 'starting' || dictation === 'finishing'}
+                  aria-label={dictation === 'listening' ? 'Stop speaking' : 'Speak your message'}
+                  aria-pressed={dictation === 'listening'}
+                  className={`relative flex h-10 w-10 shrink-0 items-center justify-center self-center rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sw-accent)] disabled:cursor-wait disabled:opacity-60 ${
+                    dictation === 'listening'
+                      ? 'bg-rose-50 text-rose-600'
+                      : 'text-[var(--sw-muted)] hover:bg-[var(--sw-tint)] hover:text-[var(--sw-ink-soft)]'
+                  }`}>
+                  {dictation === 'listening' && (
+                    <span aria-hidden="true" className="absolute inset-0 animate-ping rounded-full bg-rose-200 opacity-60" />
+                  )}
+                  {dictation === 'listening' ? <Stop className="relative h-[18px] w-[18px]" /> : <Mic className="h-[18px] w-[18px]" />}
+                  <span className="sr-only" aria-live="polite">
+                    {dictation === 'listening' ? 'Listening' : dictation === 'finishing' ? 'Finishing' : ''}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="submit"
