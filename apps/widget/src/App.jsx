@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { generateUUID, issueWidgetToken, sendMessage } from './utils/apis';
+import { issueWidgetToken, sendMessage } from './utils/apis';
 import { LAUNCHER_IMAGE } from './launcher-asset.js';
 
 import {
@@ -235,8 +235,7 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
-    const sessionId = generateUUID();
-    issueWidgetToken(sessionId)
+    issueWidgetToken()
       .then((res) => setToken(res.data.access_token))
       .catch((err) => console.warn('[support-widget] token request failed:', err.message));
   }, []);

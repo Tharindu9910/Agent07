@@ -42,15 +42,17 @@ class ExternalAPIError(Exception):
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALG = "HS256"
 ACCESS_TOKEN_TTL = 600  # seconds
+REFRESH_GRACE = 600  # seconds an expired token can still be exchanged
 
 ALLOWED_ORIGINS = os.environ["ALLOWED_ORIGINS"].split(",")
 
-def issue_access_token(session_id: str, origin: str) -> dict:
+def issue_access_token(session_id: str, origin: str, session_expires_at: int) -> dict:
     payload = {
         "sub": session_id,
         "origin": origin,
         "scope": ["chat:send"],
-        "exp": int(time.time()) + ACCESS_TOKEN_TTL
+        "exp": int(time.time()) + ACCESS_TOKEN_TTL,
+        "session_expires_at": session_expires_at
     }
 
     token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
@@ -59,6 +61,28 @@ def issue_access_token(session_id: str, origin: str) -> dict:
         "access_token": token,
         "expires_in": ACCESS_TOKEN_TTL
     }
+
+
+def verify_refreshable_token(auth_header: str, origin: str) -> dict:
+    """Return the claims of a token this service issued, or raise InvalidToken."""
+    scheme, _, token = auth_header.partition(" ")
+    if scheme != "Bearer" or not token:
+        raise InvalidToken("Missing token")
+    try:
+        claims = jwt.decode(
+            token,
+            JWT_SECRET,
+            algorithms=[JWT_ALG],
+            leeway=REFRESH_GRACE,
+            options={"require": ["sub", "exp", "origin", "session_expires_at"]},
+        )
+    except jwt.InvalidTokenError:
+        raise InvalidToken("Invalid or expired token")
+    if claims["origin"] != origin:
+        raise InvalidToken("Invalid or expired token")
+    if claims["session_expires_at"] <= time.time():
+        raise InvalidToken("Session has ended")
+    return claims
 
 
 def revoke_session(db,session_id:str):
@@ -97,14 +121,9 @@ def refresh_widget_token(req):
     }
 
     try:
-        json_data = req.get_json(silent=True)
+        claims = verify_refreshable_token(req.headers.get("Authorization", ""), origin)
 
-        if not json_data:
-            raise BadRequest("Missing JSON body")
-
-        session_id = json_data.get("session_id")
-
-        token_data = issue_access_token(session_id, origin)
+        token_data = issue_access_token(claims["sub"], origin, claims["session_expires_at"])
 
         return create_response(200, message="Successful", data=token_data)
 

@@ -1,5 +1,6 @@
+import hmac
 import os
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect,status
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from typing import List
 import uvicorn
@@ -14,6 +15,9 @@ active_connections: Dict[str, WebSocket] = {}
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALG = "HS256"
 ALLOWED_ORIGINS = os.environ["ALLOWED_ORIGINS"].split(",")
+PUSH_TOKEN = os.environ["PUSH_TOKEN"]
+if not PUSH_TOKEN:
+    raise RuntimeError("PUSH_TOKEN must not be empty")
 
 app.add_middleware(
     CORSMiddleware,
@@ -67,7 +71,10 @@ async def websocket_endpoint(ws: WebSocket):
                 active_connections.pop(session_id, None)
 
 @app.post("/push-message")
-async def push_message(payload: dict):
+async def push_message(payload: dict, authorization: str = Header(default="")):
+    if not hmac.compare_digest(authorization.encode(), f"Bearer {PUSH_TOKEN}".encode()):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
     session_id = payload.get("session_id")
     message = payload.get("message", "")
 

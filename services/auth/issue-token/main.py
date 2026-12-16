@@ -11,7 +11,7 @@ from bson import ObjectId
 import datetime
 import time
 import jwt
-import secrets
+import uuid
 
 client = cloud_logging.Client()
 handler = client.get_default_handler()
@@ -43,6 +43,7 @@ class ExternalAPIError(Exception):
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALG = "HS256"
 ACCESS_TOKEN_TTL = 600  # seconds
+SESSION_TTL = 24 * 60 * 60  # seconds a session can be kept alive by refreshing
 
 ALLOWED_ORIGINS = os.environ["ALLOWED_ORIGINS"].split(",")
 
@@ -52,7 +53,8 @@ def issue_access_token(session_id: str, origin: str) -> dict:
         "sub": session_id,
         "origin": origin,
         "scope": ["chat:send"],
-        "exp": int(time.time()) + ACCESS_TOKEN_TTL
+        "exp": int(time.time()) + ACCESS_TOKEN_TTL,
+        "session_expires_at": int(time.time()) + SESSION_TTL
     }
 
     token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
@@ -87,12 +89,7 @@ def issue_widget_token(req):
     }
 
     try:
-        json_data = req.get_json(silent=True)
-
-        if not json_data:
-            raise BadRequest("Missing JSON body")
-
-        session_id = json_data.get("session_id")
+        session_id = str(uuid.uuid4())
         token_data = issue_access_token(session_id, origin)
 
         return create_response(200, message="Successful", data=token_data)

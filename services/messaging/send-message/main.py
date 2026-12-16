@@ -12,6 +12,7 @@ import requests
 from requests.exceptions import RequestException
 
 JWT_SECRET = os.environ["JWT_SECRET"]
+PUSH_TOKEN = os.environ["PUSH_TOKEN"]
 JWT_ALG = "HS256"
 WEBSOCKET_SERVER_URL = os.environ["WEBSOCKET_SERVER_URL"]
 AGENT_URL = os.environ["AGENT_URL"]
@@ -125,8 +126,9 @@ def send_message(req):
                 s.post(
                     WEBSOCKET_SERVER_URL,
                     json={"session_id": session_id, "message": reply_message},
+                    headers={"Authorization": f"Bearer {PUSH_TOKEN}"},
                     timeout=10
-                )
+                ).raise_for_status()
         except Exception as e:
             cloud_logger.error(f"WS Push Failed: {e}")
 

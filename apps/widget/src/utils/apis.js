@@ -10,16 +10,6 @@ export class ApiError extends Error {
   }
 }
 
-export function generateUUID() {
-  const id = crypto.randomUUID();
-  try {
-    sessionStorage.setItem('ssId', id);
-  } catch {
-    // Storage throws outright in Safari private mode.
-  }
-  return id;
-}
-
 async function post(path, body, token) {
   let response;
   try {
@@ -50,8 +40,8 @@ async function post(path, body, token) {
 // Errors propagate deliberately. Swallowing them here is what left the caller
 // reading `.access_token` off undefined, and the typing indicator spinning
 // forever on a failed send.
-export const issueWidgetToken = (sessionId) =>
-  post('issue-token', { session_id: sessionId });
+// The server picks the session ID, so a page cannot ask for someone else's.
+export const issueWidgetToken = () => post('issue-token', {});
 
 export const sendMessage = (message, token) =>
   post('send-message', { message }, token);
