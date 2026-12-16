@@ -1,86 +1,41 @@
-from flask import jsonify,abort
-import functions_framework
-import requests
-import json
-from google.cloud import logging as cloud_logging
-import logging
+"""Deliver a passcode through the SMS provider. Private: only otp/send may call it."""
 import hashlib
 import json
 from datetime import datetime
-import pytz
-import os
-import re
+from zoneinfo import ZoneInfo
 
-client = cloud_logging.Client()
-handler = client.get_default_handler()
-cloud_logger = logging.getLogger('cloudLogger')
-cloud_logger.setLevel(logging.INFO)
-cloud_logger.addHandler(handler)
-from pydantic import BaseModel, Field, EmailStr, ValidationError
-from typing import Optional
+import functions_framework
+from pydantic import Field
 
-class OtpInfo(BaseModel):
-    phone_number: Optional[str] = None
-    otp: Optional[str] = None
+from common import otp, outbound
+from common.auth import require_service
+from common.config import env, secret
+from common.http import Reply, endpoint, parse_body
+from common.models import Strict
+
+
+class SmsRequest(Strict):
+    phone_number: str = Field(pattern=r"^\d{8,15}$")
+    otp: str = Field(pattern=r"^\d{4,8}$")
 
 
 @functions_framework.http
+@endpoint("POST")
 def send_sms_otp(req):
-    if req.method!='POST':
-            abort(405)
-
-    try:
-
-        username = os.environ["OTP_USER"]
-        password = os.environ["OTP_PASSWORD"]
-
-        res={}
-        status_code=200
-        otpInfo = req.get_json(silent=True)
-        OtpInfo.model_validate(otpInfo)
-        if otpInfo:
-                    timezone = pytz.timezone(os.getenv('TIMEZONE', 'UTC'))
-                    now = datetime.now(timezone).strftime('%Y-%m-%dT%H:%M:%S')
-
-                    digest = hashlib.md5(password.encode()).hexdigest()
-
-                    otp_message = f"Your one-time passcode is {otpInfo['otp']}."
-                    body = {
-                        "messages": [
-                            {
-                                "number": otpInfo["phone_number"],
-                                "mask": os.environ["SMS_SENDER_ID"],
-                                "text": otp_message,
-                                "campaignName": "OTP"
-                            }
-                        ]
-                    }
-                    url = os.environ["SMS_API_URL"]
-
-                    headers = {
-                        "Content-Type": "application/json",
-                        "USER": username,
-                        "DIGEST": digest,
-                        "CREATED": now
-                    }
-
-
-                    response = requests.post(url, data=json.dumps(body), headers=headers)
-
-                    if response.status_code == 200:
-                        res['message']="OTP sent"
-                    else:
-                        cloud_logger.error(f"Failed to send OTP: {response.status_code}: {response.text}")
-                        res["error"]="An error occurred"
-                        status_code=500
-        else:
-
-                res["error"]="OTP info not available"
-                status_code=500
-
-    except Exception as e:
-        cloud_logger.error(e)
-        res["error"]="An error occurred"
-        status_code=500
-    finally:
-        return (jsonify(res),status_code)
+    require_service(req)
+    body = parse_body(req, SmsRequest)
+    now = datetime.now(ZoneInfo(env("TIMEZONE", "UTC"))).strftime("%Y-%m-%dT%H:%M:%S")
+    # The provider's API authenticates with an MD5 digest of the password; it is not used to store anything.
+    digest = hashlib.md5(secret("OTP_PASSWORD", min_length=1).encode(), usedforsecurity=False).hexdigest()
+    message = {
+        "messages": [{
+            "number": body.phone_number,
+            "mask": env("SMS_SENDER_ID"),
+            "text": f"Your one-time passcode is {body.otp}. It expires in {otp.TTL_SECONDS // 60} minutes.",
+            "campaignName": "OTP",
+        }]
+    }
+    headers = {"Content-Type": "application/json", "USER": env("OTP_USER"), "DIGEST": digest, "CREATED": now}
+    response = outbound.post(env("SMS_API_URL"), data=json.dumps(message), headers=headers)
+    outbound.ensure_ok(response, "sms-provider")
+    return Reply(message="OTP sent")

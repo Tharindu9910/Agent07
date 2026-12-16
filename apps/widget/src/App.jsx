@@ -207,9 +207,13 @@ export default function App() {
 
     const connect = () => {
       setStatus((s) => (s === 'online' ? 'offline' : s));
-      ws = new WebSocket(`${WS_BASE}/ws?token=${encodeURIComponent(token)}`);
+      ws = new WebSocket(`${WS_BASE}/ws`);
 
-      ws.onopen = () => setStatus('online');
+      // The token goes in the first message, not the URL, so it stays out of server logs.
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'auth', token }));
+        setStatus('online');
+      };
       ws.onmessage = (event) => {
         setLoading(false);
         setMessageList((prev) => [
@@ -217,9 +221,11 @@ export default function App() {
           { text: event.data, sender: 'bot', msgId: prev.length + 1, at: Date.now() },
         ]);
       };
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         if (closed) return;
         setStatus('offline');
+        // 1008: the server refused the token or the session ended. Retrying with it cannot succeed.
+        if (event.code === 1008) return;
         reconnectTimeout = setTimeout(connect, 2000);
       };
       ws.onerror = () => ws.close();

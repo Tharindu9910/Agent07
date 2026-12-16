@@ -1,14 +1,16 @@
-FROM python:3.11-slim
+# Build from the bundle made by scripts/package.sh:
+#   scripts/package.sh && docker build build/realtime
+FROM python:3.12-slim
 
 WORKDIR /app
-
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY common ./common
 COPY ws_server.py ./
 
-# Expose port 8080
-EXPOSE 8080
+RUN useradd --system --uid 10001 app
+USER app
 
-# Run the server with uvicorn
-CMD ["uvicorn", "ws_server:app", "--host", "0.0.0.0", "--port", "8080"]
+EXPOSE 8080
+CMD ["sh", "-c", "uvicorn ws_server:app --host 0.0.0.0 --port ${PORT:-8080} --ws-max-size 65536 --no-server-header"]

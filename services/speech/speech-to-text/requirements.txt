@@ -1,3 +1,4 @@
-deepgram-sdk
-fastapi
-uvicorn[standard]
+# Plus libs/common/requirements.txt, merged by scripts/package.sh.
+deepgram-sdk==3.11.0
+fastapi==0.168.1
+uvicorn[standard]==0.57.0

@@ -1,6 +1,1 @@
-functions-framework==3.*
-requests
-google-cloud-logging
-pydantic
-pytz
-
+# Plus libs/common/requirements.txt, merged by scripts/package.sh.

@@ -1,0 +1,2 @@
+# Plus libs/common/requirements.txt, merged by scripts/package.sh.
+argon2-cffi==25.1.0

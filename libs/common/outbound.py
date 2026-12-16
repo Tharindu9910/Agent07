@@ -40,11 +40,17 @@ def call_service(url: str, payload: dict, *, timeout: float = DEFAULT_TIMEOUT) -
     return post(url, json=payload, headers=headers, timeout=timeout)
 
 
-def ok_json(response: requests.Response, name: str) -> dict:
-    """The JSON body of a 2xx response; otherwise log the status (never the body) and raise."""
+def ensure_ok(response: requests.Response, name: str) -> requests.Response:
+    """Raise UpstreamError unless the response is 2xx. Logs the status only, never the body."""
     if not response.ok:
         log.error("%s returned HTTP %s", name, response.status_code)
         raise UpstreamError()
+    return response
+
+
+def ok_json(response: requests.Response, name: str) -> dict:
+    """The JSON body of a 2xx response; otherwise raise UpstreamError."""
+    ensure_ok(response, name)
     try:
         body = response.json()
     except ValueError:

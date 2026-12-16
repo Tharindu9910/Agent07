@@ -1,100 +1,86 @@
-import hmac
-import os
-from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect, status
-from fastapi.middleware.cors import CORSMiddleware
-from typing import List
-import uvicorn
-from typing import Dict
-import jwt
+"""Realtime delivery of agent replies to the widget.
+
+- /ws: the widget signs in with its token as the first message (common.ws);
+  the socket is closed when the chat session ends.
+- /push-message: send-message delivers a reply. Callers need a Google ID token
+  from a service account listed in ALLOWED_CALLERS.
+
+Connections live in this process, so run a single instance until a shared
+pub/sub (such as Redis) is added.
+"""
 import asyncio
+import os
+import time
 
-app = FastAPI()
-clients: List[WebSocket] = []
-active_connections: Dict[str, WebSocket] = {}
+from fastapi import FastAPI, Header, HTTPException, WebSocket
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 
-JWT_SECRET = os.environ["JWT_SECRET"]
-JWT_ALG = "HS256"
-ALLOWED_ORIGINS = os.environ["ALLOWED_ORIGINS"].split(",")
-PUSH_TOKEN = os.environ["PUSH_TOKEN"]
-if not PUSH_TOKEN:
-    raise RuntimeError("PUSH_TOKEN must not be empty")
+from common.auth import bearer_token, verify_service_token
+from common.errors import HttpError
+from common.ws import POLICY_VIOLATION, accept_widget
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+MAX_SOCKETS_PER_SESSION = 5
 
-def decode_jwt(token: str):
-    try:
-        decoded = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
-        return decoded
-    except jwt.ExpiredSignatureError:
-        raise ValueError("TOKEN_EXPIRED")
-    except jwt.InvalidTokenError:
-        raise ValueError("INVALID_TOKEN")
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+active_connections: dict[str, set[WebSocket]] = {}
+
+
+class PushMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    session_id: str = Field(min_length=1, max_length=128)
+    message: str = Field(max_length=20000)
+
+
+async def _until_disconnect(ws: WebSocket) -> None:
+    while (await ws.receive())["type"] != "websocket.disconnect":
+        pass  # the widget has nothing to send after signing in
+
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
-    token = ws.query_params.get("token")
-    origin = ws.headers.get("origin")
-    if not token:
-        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+    claims = await accept_widget(ws)
+    if claims is None:
         return
-
-    try:
-        payload = decode_jwt(token)
-        if payload.get("origin") != origin:
-            await ws.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
-        session_id = payload.get("sub")
-
-        if not session_id:
-            raise ValueError("No sub in payload")
-    except Exception as e:
-        await ws.close(code=status.WS_1008_POLICY_VIOLATION)
+    session_id = claims["sub"]
+    sockets = active_connections.setdefault(session_id, set())
+    if len(sockets) >= MAX_SOCKETS_PER_SESSION:
+        await ws.close(code=POLICY_VIOLATION)
         return
-
-    await ws.accept()
-    active_connections.setdefault(session_id, set()).add(ws)
+    sockets.add(ws)
     try:
-        while True:
-            data = await ws.receive_text()
-    except WebSocketDisconnect:
-        pass
+        await asyncio.wait_for(_until_disconnect(ws), timeout=max(claims["session_expires_at"] - time.time(), 0))
+    except asyncio.TimeoutError:
+        await ws.close(code=POLICY_VIOLATION)  # session over; the widget must start a new one
     finally:
-        if session_id in active_connections:
-            active_connections[session_id].discard(ws)
-            if not active_connections[session_id]:
-                active_connections.pop(session_id, None)
+        sockets.discard(ws)
+        if not sockets:
+            active_connections.pop(session_id, None)
+
 
 @app.post("/push-message")
-async def push_message(payload: dict, authorization: str = Header(default="")):
-    if not hmac.compare_digest(authorization.encode(), f"Bearer {PUSH_TOKEN}".encode()):
-        raise HTTPException(status_code=401, detail="Unauthorized")
+async def push_message(payload: PushMessage, authorization: str = Header(default="")):
+    try:
+        await run_in_threadpool(verify_service_token, bearer_token({"Authorization": authorization}))
+    except HttpError as err:
+        raise HTTPException(status_code=err.status, detail=err.message)
 
-    session_id = payload.get("session_id")
-    message = payload.get("message", "")
-
-    sockets = active_connections.get(session_id)
-
+    sockets = active_connections.get(payload.session_id)
     if not sockets:
-        return {"error": "User not connected", "code": 404}
-
-    tasks = [send_safe(ws, session_id, message) for ws in list(sockets)]
-    await asyncio.gather(*tasks)
-
+        raise HTTPException(status_code=404, detail="Session not connected")
+    await asyncio.gather(*(send_safe(ws, payload.session_id, payload.message) for ws in list(sockets)))
     return {"status": "ok"}
 
+
 async def send_safe(ws: WebSocket, session_id: str, message: str):
-    """Helper to send messages and cleanup if the socket is dead."""
+    """Send, and forget the socket if it has died."""
     try:
-        await ws.send_text(str(message))
+        await ws.send_text(message)
     except Exception:
-        if session_id in active_connections:
-            active_connections[session_id].discard(ws)
+        active_connections.get(session_id, set()).discard(ws)
+
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8080")), ws_max_size=64 * 1024)  # nosec B104

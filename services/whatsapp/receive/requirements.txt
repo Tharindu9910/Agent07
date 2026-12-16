@@ -1,9 +1,2 @@
-functions-framework==3.5.0
-flask==3.0.0
-
-firebase-admin==6.4.0
-
-google-cloud-tasks==2.16.3
-google-cloud-logging==3.10.0
-
-requests==2.31.0
+# Plus libs/common/requirements.txt, merged by scripts/package.sh.
+google-cloud-tasks==2.26.0

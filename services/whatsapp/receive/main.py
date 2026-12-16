@@ -1,152 +1,105 @@
-import os
-import functions_framework
-from flask import request, jsonify, abort
-import firebase_admin
-import requests
-from requests.exceptions import RequestException,ConnectionError
-import logging
-from google.cloud import logging as cloud_logging
-from google.api_core.exceptions import GoogleAPICallError, PermissionDenied, InvalidArgument
-import uuid
-from firebase_admin import firestore
-from google.cloud import tasks_v2
+"""WhatsApp webhook: verify Meta's signature, then queue each new text message for the middleware.
+
+Security:
+- POST bodies must carry a valid X-Hub-Signature-256 (HMAC-SHA256 with the app secret).
+- The Cloud Task is named after the message ID, so a redelivered or replayed message is queued once.
+- Messages older than MAX_AGE_SECONDS are ignored.
+- The task calls the middleware with an OIDC token for TASKS_INVOKER_SA; the middleware is private.
+"""
+import hashlib
+import hmac
 import json
+import time
+from functools import lru_cache
 
-client = cloud_logging.Client()
-handler = client.get_default_handler()
-cloud_logger = logging.getLogger('cloudLogger')
-cloud_logger.setLevel(logging.INFO)
-cloud_logger.addHandler(handler)
+import functions_framework
+from flask import jsonify
+from google.api_core.exceptions import AlreadyExists
 
-if not firebase_admin._apps:
-    firebase_admin.initialize_app()
+from common import whatsapp
+from common.config import env, secret
+from common.errors import UpstreamError
+from common.logs import get_logger, mask
+from common.outbound import audience_for
 
-metadata_url = "http://metadata.google.internal/computeMetadata/v1/instance/zone"
-
-SEND_MSG_URL = f"https://graph.facebook.com/v22.0/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
-TYPING_INDICATOR_URL = f"https://graph.facebook.com/v22.0/{os.environ['WHATSAPP_PHONE_NUMBER_ID']}/messages"
-VERIFY_KEY = os.environ["WHATSAPP_VERIFY_TOKEN"]
-ACCESS_TKN = os.environ["WHATSAPP_ACCESS_TOKEN"]
-AGENT_URL = os.environ["AGENT_URL"]
-MIDDLEWARE_API = os.environ["WHATSAPP_MIDDLEWARE_URL"]
-
-PROJECT_ID = os.environ["GCP_PROJECT"]
-REGION = os.environ["REGION"]
-QUEUE_NAME = os.getenv("QUEUE_NAME","whatsapp-queue")
-
-BUSINESS_NUMBER = os.environ["WHATSAPP_BUSINESS_NUMBER"]
-
-client = tasks_v2.CloudTasksClient()
-
-class InvalidToken(Exception): pass
-class BadRequest(Exception): pass
-class UnauthorizedAccess(Exception):
-    """Raised when unauthorized user request."""
-    pass
-class BadRequestError(Exception):
-    """Raised when the request is invalid or missing required data."""
-    pass
-class DataNotFound(Exception):
-    """Raised when the requested data not found"""
-    pass
-class ExternalAPIError(Exception):
-    """Raised when External api error occurs"""
-    pass
+log = get_logger("whatsapp-receive")
+MAX_AGE_SECONDS = 15 * 60
+MAX_TEXT_CHARS = 4096
 
 
-def show_typing_indicator(message_id):
-    forward_headers = {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type",
-            'Authorization': f'Bearer {ACCESS_TKN}',
-            'Content-Type': 'application/json'
-        }
-    req_body = {
-        "messaging_product": "whatsapp",
-        "status": "read",
-        "message_id": message_id,
-        "typing_indicator": {
-            "type": "text"
-        }
+@lru_cache(maxsize=1)
+def tasks_client():
+    from google.cloud import tasks_v2
+
+    return tasks_v2.CloudTasksClient()
+
+
+def signature_valid(req) -> bool:
+    sent = req.headers.get("X-Hub-Signature-256", "")
+    key = secret("WHATSAPP_APP_SECRET", min_length=16).encode()
+    expected = "sha256=" + hmac.new(key, req.get_data(cache=True), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sent, expected)
+
+
+def text_messages(payload: dict):
+    for entry in payload.get("entry") or []:
+        for change in entry.get("changes") or []:
+            for message in (change.get("value") or {}).get("messages") or []:
+                text = (message.get("text") or {}).get("body")
+                if message.get("type", "text") == "text" and text and message.get("id") and message.get("from"):
+                    yield message
+
+
+def enqueue(message: dict) -> None:
+    from google.cloud import tasks_v2
+
+    client = tasks_client()
+    queue = (env("GCP_PROJECT"), env("REGION"), env("QUEUE_NAME", "whatsapp-queue"))
+    task_id = "wa-" + hashlib.sha256(message["id"].encode()).hexdigest()[:48]
+    url = env("WHATSAPP_MIDDLEWARE_URL")
+    body = {"receiver_number": message["from"], "msg_text": message["text"]["body"][:MAX_TEXT_CHARS]}
+    task = {
+        "name": client.task_path(*queue, task_id),
+        "http_request": {
+            "http_method": tasks_v2.HttpMethod.POST,
+            "url": url,
+            "headers": {"Content-Type": "application/json"},
+            "body": json.dumps(body).encode(),
+            "oidc_token": {"service_account_email": env("TASKS_INVOKER_SA"), "audience": audience_for(url)},
+        },
     }
     try:
-        pass
-        response = requests.post(TYPING_INDICATOR_URL, json=req_body, headers=forward_headers)
-        if response.status_code != 200:
-            error_msg = (
-                f"Typing Indecator Failed: {response.status_code}: {response.text}"
-            )
-            cloud_logger.error(error_msg)
-            raise ExternalAPIError(error_msg)
-
-    except ConnectionError as e:
-        error_msg = f"Connection error while sending notification: {e}"
-        cloud_logger.error(error_msg)
-        raise ExternalAPIError(error_msg)
-    except RequestException as e:
-        error_msg = f"Request exception occurred: {e}"
-        cloud_logger.error(error_msg)
-        raise ExternalAPIError(error_msg)
-    except DataNotFound as e:
-        cloud_logger.error(f"Data Not Found: {e}")
-        raise
-    except Exception as e:
-        cloud_logger.error(f"Unexpected error: {e}")
-        raise ExternalAPIError(e)
+        client.create_task(parent=client.queue_path(*queue), task=task)
+    except AlreadyExists:
+        log.info("Duplicate delivery of a message from %s ignored", mask(message["from"]))
 
 
 @functions_framework.http
 def receive_whatsapp_msg(req):
-    """
-    Google Cloud Function for initializing user data based on email authentication.
-    Handles CORS preflight requests, token verification, and user record creation or update in Firestore.
-    """
     if req.method == "GET":
-        mode = req.args.get("hub.mode")
-        token = req.args.get("hub.verify_token")
-        challenge = req.args.get("hub.challenge")
+        challenge = req.args.get("hub.challenge", "")
+        token = req.args.get("hub.verify_token", "")
+        if req.args.get("hub.mode") == "subscribe" and hmac.compare_digest(token, env("WHATSAPP_VERIFY_TOKEN")):
+            return challenge, 200, {"Content-Type": "text/plain"}
+        return "Verification failed", 403
 
-        if mode == "subscribe" and token == VERIFY_KEY:
-            return challenge, 200
-        else:
-            return "Verification failed", 403
+    if req.method != "POST":
+        return "Method Not Allowed", 405
+    if not signature_valid(req):
+        log.warning("Rejected webhook call with a bad signature")
+        return "Invalid signature", 401
 
-    if req.method == "POST":
-        data = req.get_json(silent=True)
-    try:
-        if data and "entry" in data:
-            for entry in data["entry"]:
-                for change in entry.get("changes", []):
-                    value = change.get("value", {})
-                    messages = value.get("messages", [])
-                    for message in messages:
-                        message_id = message["id"]
-                        from_number = message["from"]
-                        if from_number == BUSINESS_NUMBER:
-                            continue
-                        text = message.get("text", {}).get("body", "")
-                        if not text:
-                            continue
-                        show_typing_indicator(message_id)
-
-                        parent = client.queue_path(PROJECT_ID, REGION, QUEUE_NAME)
-                        msg_data = {
-                            "receiver_number":from_number,
-                            "msg_text": text
-                        }
-                        task = {
-                            "http_request": {
-                                "http_method": tasks_v2.HttpMethod.POST,
-                                "url": MIDDLEWARE_API,
-                                "headers": {"Content-Type": "application/json"},
-                                "body": json.dumps(msg_data).encode(),
-                            }
-                        }
-
-                        client.create_task(parent=parent, task=task)
-
-        return jsonify({"status": "ok"}), 200
-
-    except Exception as e:
-        cloud_logger.error(f"Unhandled Exception: {e}")
-        return jsonify({"error": "Unexpected error"}), 500
+    payload = req.get_json(silent=True) or {}
+    business_number = env("WHATSAPP_BUSINESS_NUMBER").lstrip("+")
+    for message in text_messages(payload):
+        if message["from"] == business_number:
+            continue
+        if time.time() - int(message.get("timestamp", 0)) > MAX_AGE_SECONDS:
+            log.info("Stale message from %s ignored", mask(message["from"]))
+            continue
+        try:
+            whatsapp.mark_read_and_typing(message["id"])
+        except UpstreamError:
+            pass  # a missing typing indicator should not drop the message
+        enqueue(message)
+    return jsonify(status="ok"), 200
