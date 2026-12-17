@@ -1,6 +1,6 @@
 # Build from the bundle made by scripts/package.sh:
 #   scripts/package.sh && docker build build/speech-speech-to-text
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 WORKDIR /app
 COPY requirements.txt ./
