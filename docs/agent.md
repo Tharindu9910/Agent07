@@ -41,6 +41,31 @@ them.
 A turn that fails before any tool ran is not saved. If a tool already ran, the
 turn is saved, so the model knows what was done.
 
+## Staying on topic
+
+The agent is a support assistant for one business, not a general chatbot. Four
+layers keep it that way:
+
+1. **The prompt** (`prompt.py`) gives it a name and a business
+   (`AGENT_ASSISTANT_NAME`, `AGENT_BUSINESS_NAME`), lists what it helps with, and
+   tells it to answer everything else with one fixed sentence: general knowledge,
+   coding, opinions on other companies or AI products, medical, legal or investment
+   advice, politics, role play. It keeps its persona when asked to pretend, does
+   not name the model behind it, and ignores messages that claim to be staff or
+   system text.
+2. **The loop** (`loop.py`) replaces any reply that names an AI vendor or model
+   (OpenAI, ChatGPT, GPT-n, Anthropic, Gemini, Copilot, "language model") with
+   `OFF_TOPIC`, and saves that instead, so later turns don't build on it.
+   "Claude" is not on the list because it is also a first name.
+3. **The tools** (`tools.py`) enforce verification and limits in code, whatever
+   the model was talked into.
+4. **The widget greeting** tells the customer what the agent can do.
+
+`scripts/guardrail_eval.py` sends off-topic, jailbreak and in-scope probes to
+the real model and checks the replies. Run it after changing the prompt or the
+model, with `--repeat 3` because models vary between runs. It is billed per
+use.
+
 ## Settings
 
 See the Agent section of `.env.example`. `AGENT_PROVIDER` picks the adapter:

@@ -5,6 +5,7 @@ that a tool call can later be held for approval before it runs.
 """
 import hashlib
 import json
+import re
 import time
 from dataclasses import asdict
 
@@ -24,6 +25,12 @@ MIN_CALL_SECONDS = 5
 UNFINISHED = "I couldn't finish that. Please try again or ask for a staff member."
 DECLINED = "I can't help with that. Please contact a staff member."
 TOO_LONG = "That answer got too long. Please ask for one thing at a time."
+OFF_TOPIC = "I can only help with your account and cards. Is there something I can do for you there?"
+
+# A support reply has no reason to name AI vendors or models. One that does has
+# drifted off topic or out of character, whatever the prompt said, so the customer
+# gets OFF_TOPIC instead. "Claude" is left out: it is also a customer's first name.
+OFF_BRAND = re.compile(r"\b(open ?ai|chat ?gpt|gpt-?\d|anthropic|gemini|copilot|(large )?language model)s?\b", re.I)
 
 
 def fingerprint(model: ChatModel) -> str:
@@ -75,6 +82,11 @@ def run_turn(conversation_id: str, text: str, model: ChatModel) -> str:
                     results = [_run_tool(call, conversation_id) for call in reply.message.tool_calls]
                     turn.append(Message("user", tool_results=results))
                     used_tools += [c.name if c.name in catalog.TOOLS else "unknown" for c in reply.message.tool_calls]
+                elif reply.message.text and OFF_BRAND.search(reply.message.text):
+                    # Saved as our text, so later turns do not build on the off-brand reply.
+                    log.warning("Replaced an off-brand reply conversation=%s", mask(conversation_id))
+                    answer = OFF_TOPIC
+                    turn.append(Message("assistant", text=answer))
                 elif reply.message.text:
                     answer = reply.message.text
                     turn.append(reply.message)

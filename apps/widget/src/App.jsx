@@ -43,7 +43,7 @@ const VOICE_ERRORS = {
 
 const WELCOME = `Hello! 👋
 
-I'm your virtual assistant. Ask me about your account, your card, or anything else you need help with.
+I'm your virtual assistant. I can help with your account and your cards: card status, blocking a lost card, and your contact details.
 
 What would you like to know? 😊`;
 

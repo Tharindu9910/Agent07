@@ -1,4 +1,4 @@
-# Agentic Support Widget
+# Support Agent
 
 An embeddable customer-support chat widget with a Python backend and its own
 tool-calling agent: web chat, WhatsApp, OTP verification, customer records and

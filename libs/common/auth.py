@@ -41,7 +41,7 @@ class Principal:
 
 
 def _issuer() -> str:
-    return env("JWT_ISSUER", "agentic-support-widget")
+    return env("JWT_ISSUER", "support-agent")
 
 
 def bearer_token(headers: Mapping[str, str]) -> str:

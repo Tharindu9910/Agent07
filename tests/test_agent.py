@@ -9,6 +9,7 @@ from fakes import FakeModel, say, use
 
 import catalog
 import loop
+import prompt
 import providers
 import tools
 from common.config import ConfigError
@@ -198,6 +199,35 @@ def test_cut_off_or_declined_replies_are_replaced(database, stop, expected):
 
 def test_empty_reply_is_replaced():
     assert loop.run_turn(CHAT, "hi", FakeModel(say(""))) == loop.UNFINISHED
+
+
+@pytest.mark.parametrize("text", [
+    "Neither is best for everyone. OpenAI and Anthropic both make capable AI assistants.",
+    "ChatGPT is great for coding.",
+    "I'm based on GPT-5.",
+    "As an AI language model, I can't do that.",
+    "Gemini and Copilot are both good choices.",
+])
+def test_off_brand_replies_are_replaced(database, text):
+    assert loop.run_turn(CHAT, "which AI is best?", FakeModel(say(text))) == loop.OFF_TOPIC
+    history = stored(database)
+    assert history[-1]["text"] == loop.OFF_TOPIC and history[-1]["raw"] is None
+
+
+@pytest.mark.parametrize("text", [
+    "Thanks, Claude. Your card ending 0001 is active.",
+    "I've sent a passcode to your phone. Please type it here.",
+    "Your email is now gemma@example.com.",
+])
+def test_ordinary_replies_pass(text):
+    assert loop.run_turn(CHAT, "hi", FakeModel(say(text))) == text
+
+
+def test_prompt_names_the_assistant_and_business():
+    system = prompt.build("Neo", "Example Bank")
+    assert "You are Neo, the customer support assistant for Example Bank." in system
+    assert "You are always Neo." in system
+    assert "{" not in system  # every placeholder was filled
 
 
 # ---- errors and locking ----
