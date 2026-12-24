@@ -3,7 +3,7 @@
 -r services/agent/requirements.txt
 pytest==9.2.0
 argon2-cffi==25.1.0
-fastapi==0.168.1
+fastapi==0.168.4
 websockets==17.4
 httpx==0.29.0
 bandit==1.9.4
