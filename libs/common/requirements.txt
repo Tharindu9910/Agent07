@@ -1,6 +1,6 @@
 functions-framework==3.10.3
 psycopg-pool==3.3.4
-psycopg[binary]==3.3.10
+psycopg[binary]==3.3.11
 PyJWT[crypto]==2.15.1
 pydantic==2.14.4
 requests==2.34.2
